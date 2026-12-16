@@ -50,6 +50,18 @@ function evaluateItem(item: MaintenanceItem, currentKm: number) {
   };
 }
 
+async function syncGarage(action: string, payload: unknown) {
+  try {
+    await fetch('/api/garage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, payload })
+    });
+  } catch (err) {
+    console.error('Falha ao sincronizar com Postgres Vercel:', err);
+  }
+}
+
 export default function App() {
   const [vehicles, setVehicles] = useState<Vehicle[]>(() => {
     const saved = localStorage.getItem(STORAGE_VEHICLES);
