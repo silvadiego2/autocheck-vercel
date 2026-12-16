@@ -12,7 +12,7 @@ export function inferConsumptionByModel(
 ): VehicleConsumptionPreset {
   const lower = modelName.toLowerCase();
 
-  // Citroën Basalt 1.0 Firefly MT (Dados oficiais INMETRO)
+  // Citroën Basalt 1.0 Firefly MT (Etiqueta INMETRO)
   if (lower.includes('basalt') && !lower.includes('turbo') && !lower.includes('t200')) {
     return {
       gasCityKmL: 13.5,
@@ -56,7 +56,6 @@ export function inferConsumptionByModel(
     };
   }
 
-  // Perfis padrão por tipo de motor
   if (engineType === 'turbo') {
     return {
       gasCityKmL: 11.8,
