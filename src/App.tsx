@@ -21,12 +21,14 @@ import {
   Pencil,
   AlertOctagon,
   Clock,
-  ChevronRight
+  ChevronRight,
+  CalendarClock
 } from 'lucide-react';
 import {
   Vehicle,
   MaintenanceItem,
   ExpenseRecord,
+  ExpenseCategory,
   FuelLog,
   MaintenanceStatus,
   EngineProfile
@@ -36,6 +38,19 @@ import { createPlanByProfile } from './data/defaultPlans';
 const STORAGE_VEHICLES = 'autocheck_vehicles_v3';
 const STORAGE_EXPENSES = 'autocheck_expenses_v3';
 const STORAGE_FUEL = 'autocheck_fuel_v3';
+
+function addMonthsToDateStr(baseDateStr: string, monthsToAdd: number): string {
+  const [y, m, d] = baseDateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1 + monthsToAdd, d, 12, 0, 0);
+  // Evita salto de mês quando o dia original é 31
+  if (dt.getDate() !== d) {
+    dt.setDate(0);
+  }
+  const yyyy = dt.getFullYear();
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
 
 function evaluateItem(item: MaintenanceItem, currentKm: number) {
   const nextKm = item.lastDoneKm + item.intervalKm;
@@ -175,10 +190,13 @@ export default function App() {
   const [compGasKmL, setCompGasKmL] = useState('13.5');
   const [compEthKmL, setCompEthKmL] = useState('9.4');
 
-  // Gastos
+  // Despesas & Parcelas
   const [expDesc, setExpDesc] = useState('');
-  const [expCategory, setExpCategory] = useState<ExpenseRecord['category']>('Revisão/Oficina');
+  const [expCategory, setExpCategory] = useState<ExpenseCategory>('Revisão/Oficina');
   const [expAmount, setExpAmount] = useState('');
+  const [expDate, setExpDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [expInstallments, setExpInstallments] = useState<number>(1);
+  const [expFilter, setExpFilter] = useState<string>('Todos');
 
   // Copiloto
   const [chatInput, setChatInput] = useState('');
@@ -285,6 +303,14 @@ export default function App() {
         .sort((a, b) => b.date.localeCompare(a.date)),
     [expenses, currentVehicle]
   );
+
+  // Lembretes de parcelas futuras (datas maiores que hoje)
+  const upcomingInstallments = useMemo(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    return vehicleExpenses
+      .filter((e) => e.date > todayStr)
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }, [vehicleExpenses]);
 
   const vehicleFuelLogs = useMemo(
     () =>
@@ -606,24 +632,62 @@ export default function App() {
   const handleAddExpense = (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentVehicle || !expDesc.trim() || !expAmount) return;
-    const rec: ExpenseRecord = {
-      id: crypto.randomUUID(),
-      vehicleId: currentVehicle.id,
-      date: new Date().toISOString().split('T')[0],
-      category: expCategory,
-      description: expDesc,
-      amount: Number(expAmount),
-      kmAtTime: currentVehicle.currentKm
-    };
-    setExpenses((prev) => [rec, ...prev]);
-    syncGarage('ADD_EXPENSE', { expense: rec });
+
+    const totalValue = Number(expAmount);
+    const parcelas = Math.max(1, Math.min(12, Number(expInstallments) || 1));
+    const baseDate = expDate || new Date().toISOString().split('T')[0];
+    const installmentAmount = Number((totalValue / parcelas).toFixed(2));
+
+    const generatedRecords: ExpenseRecord[] = [];
+
+    for (let i = 0; i < parcelas; i++) {
+      // Ajusta eventual diferença de centavos na última parcela
+      const isLast = i === parcelas - 1;
+      const amountForThis = isLast
+        ? Number((totalValue - installmentAmount * (parcelas - 1)).toFixed(2))
+        : installmentAmount;
+
+      const rec: ExpenseRecord = {
+        id: crypto.randomUUID(),
+        vehicleId: currentVehicle.id,
+        date: addMonthsToDateStr(baseDate, i),
+        category: expCategory,
+        description:
+          parcelas > 1 ? `${expDesc.trim()} (Parcela ${i + 1}/${parcelas})` : expDesc.trim(),
+        amount: amountForThis,
+        kmAtTime: currentVehicle.currentKm
+      };
+      generatedRecords.push(rec);
+    }
+
+    setExpenses((prev) => [...generatedRecords.reverse(), ...prev]);
+    generatedRecords.forEach((rec) => {
+      syncGarage('ADD_EXPENSE', { expense: rec });
+    });
+
     setExpDesc('');
     setExpAmount('');
+    setExpInstallments(1);
   };
 
   const handleDeleteExpense = (expenseId: string) => {
     setExpenses((prev) => prev.filter((item) => item.id !== expenseId));
     syncGarage('DELETE_EXPENSE', { expenseId });
+  };
+
+  const sendInstallmentReminderWhatsApp = () => {
+    if (!currentVehicle || upcomingInstallments.length === 0) return;
+
+    let msg = `*AutoCheck — Lembrete de Parcelas*\n`;
+    msg += `Veículo: *${currentVehicle.brandModel}* (${currentVehicle.plate})\n\n`;
+    upcomingInstallments.slice(0, 6).forEach((inst) => {
+      const dt = new Date(inst.date + 'T12:00:00').toLocaleDateString('pt-BR');
+      msg += `• ${dt}: ${inst.description} — *R$ ${inst.amount.toLocaleString('pt-BR', {
+        minimumFractionDigits: 2
+      })}*\n`;
+    });
+
+    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
   };
 
   const sendWhatsAppSummary = () => {
@@ -698,7 +762,6 @@ export default function App() {
     );
   }
 
-  // Tela de Login estilo Cockpit
   if (authStatus === 'locked') {
     return (
       <div className="min-h-screen bg-[#0B0D10] flex items-center justify-center p-4">
@@ -774,7 +837,13 @@ export default function App() {
   const navItems = [
     { id: 'plan', label: 'Plano', fullLabel: 'Plano Preventivo', icon: Wrench, badge: stats.overdue },
     { id: 'fuel', label: 'Abastecer', fullLabel: 'Abastecimento & KM', icon: Fuel, badge: 0 },
-    { id: 'expenses', label: 'Gastos', fullLabel: 'Gastos & Oficina', icon: Receipt, badge: 0 },
+    {
+      id: 'expenses',
+      label: 'Despesas',
+      fullLabel: 'Despesas & Parcelas',
+      icon: Receipt,
+      badge: upcomingInstallments.length
+    },
     { id: 'copilot', label: 'Copiloto', fullLabel: 'Copiloto IA', icon: Bot, badge: 0 },
     { id: 'report', label: 'Laudo', fullLabel: 'Dossiê Revenda', icon: ShieldCheck, badge: 0 }
   ] as const;
@@ -793,7 +862,6 @@ export default function App() {
             </span>
           </div>
 
-          {/* Seletor de Veículo estilo Garagem */}
           <div className="flex items-center gap-1.5 flex-1 max-w-md justify-end">
             <select
               value={currentVehicle.id}
@@ -840,10 +908,8 @@ export default function App() {
         {/* Cluster Principal do Veículo */}
         <section className="bg-[#14181F] border border-zinc-800/90 rounded-3xl p-5 print-light relative overflow-hidden">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-            {/* Identificação + Placa Mercosul */}
             <div className="space-y-3">
               <div className="flex items-center gap-3">
-                {/* Mini Placa Mercosul */}
                 <div className="inline-flex flex-col rounded-md overflow-hidden border border-zinc-400 bg-white text-zinc-950 shadow-sm shrink-0">
                   <div className="bg-[#003399] text-[7px] font-bold tracking-widest text-white text-center px-2 py-[1px]">
                     BRASIL
@@ -863,7 +929,6 @@ export default function App() {
                 {currentVehicle.brandModel}
               </h2>
 
-              {/* Hodômetro Digital Interativo */}
               <div className="inline-flex items-center gap-2.5 bg-[#0B0D10] border border-zinc-800 rounded-2xl px-3.5 py-2 no-print">
                 <Gauge className="w-4 h-4 text-amber-500 shrink-0" />
                 <span className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">
@@ -878,7 +943,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Telemetria Rápida (3 Indicadores) */}
             <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
               <div className="bg-[#0B0D10] border border-zinc-800/90 rounded-2xl p-3.5 text-center">
                 <div className="font-mono-tech text-2xl font-bold text-emerald-400">{stats.ok}</div>
@@ -904,7 +968,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Ações Rápidas */}
             <div className="grid grid-cols-2 lg:grid-cols-1 gap-2 no-print">
               <button
                 onClick={sendWhatsAppSummary}
@@ -927,7 +990,7 @@ export default function App() {
           </div>
         </section>
 
-        {/* Navegação Desktop (Pill Bar) */}
+        {/* Navegação Desktop */}
         <nav className="hidden md:flex items-center gap-1.5 bg-[#14181F] p-1.5 rounded-2xl border border-zinc-800/90 no-print">
           {navItems.map((tab) => {
             const Icon = tab.icon;
@@ -1071,7 +1134,6 @@ export default function App() {
                         {item.name}
                       </h4>
 
-                      {/* Barra de Desgaste / Vida Útil */}
                       <div className="space-y-1">
                         <div className="h-1.5 w-full bg-zinc-800 rounded-full overflow-hidden">
                           <div
@@ -1146,7 +1208,6 @@ export default function App() {
         {/* ABA 2: ABASTECIMENTO & CUSTO POR KM */}
         {activeTab === 'fuel' && (
           <section className="space-y-5">
-            {/* Métricas Reais */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div className="bg-[#14181F] p-4 rounded-2xl border border-zinc-800">
                 <span className="text-[11px] uppercase tracking-wider text-zinc-500 block">
@@ -1177,12 +1238,12 @@ export default function App() {
                   Total Abastecido
                 </span>
                 <strong className="font-mono-tech text-xl font-bold text-white mt-1 block">
-                  R$ {fuelMetrics.totalFuelSpent.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}
+                  R${' '}
+                  {fuelMetrics.totalFuelSpent.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}
                 </strong>
               </div>
             </div>
 
-            {/* Comparador Etanol vs Gasolina */}
             {(() => {
               const gPrice = Number(compGasPrice) || 0;
               const ePrice = Number(compEthPrice) || 0;
@@ -1264,7 +1325,6 @@ export default function App() {
               );
             })()}
 
-            {/* Formulário Novo Abastecimento */}
             <form
               onSubmit={handleAddFuelLog}
               className="bg-[#14181F] p-4 rounded-2xl border border-zinc-800 grid grid-cols-2 sm:grid-cols-6 gap-3 items-end"
@@ -1335,7 +1395,6 @@ export default function App() {
               </button>
             </form>
 
-            {/* Histórico */}
             <div className="bg-[#14181F] rounded-2xl border border-zinc-800 overflow-hidden">
               <div className="p-4 border-b border-zinc-800 font-bold text-xs uppercase tracking-wider text-zinc-400">
                 Registros de Abastecimento ({fuelMetrics.list.length})
@@ -1381,95 +1440,317 @@ export default function App() {
           </section>
         )}
 
-        {/* ABA 3: GASTOS */}
-        {activeTab === 'expenses' && (
-          <section className="space-y-5">
-            <form
-              onSubmit={handleAddExpense}
-              className="bg-[#14181F] p-4 rounded-2xl border border-zinc-800 grid grid-cols-1 sm:grid-cols-5 gap-3"
-            >
-              <select
-                value={expCategory}
-                onChange={(e) => setExpCategory(e.target.value as any)}
-                className="bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white"
-              >
-                <option>Revisão/Oficina</option>
-                <option>Combustível</option>
-                <option>IPVA/Licenciamento</option>
-                <option>Estética/Cuidados</option>
-                <option>Seguro/Outros</option>
-              </select>
-              <input
-                required
-                placeholder="Descrição (ex: Alinhamento / IPVA)"
-                value={expDesc}
-                onChange={(e) => setExpDesc(e.target.value)}
-                className="sm:col-span-2 bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white"
-              />
-              <input
-                required
-                type="number"
-                step="0.01"
-                placeholder="Valor (R$)"
-                value={expAmount}
-                onChange={(e) => setExpAmount(e.target.value)}
-                className="bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white font-mono-tech"
-              />
-              <button
-                type="submit"
-                className="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold rounded-xl px-4 py-2.5 text-sm transition"
-              >
-                Lançar Gasto
-              </button>
-            </form>
+        {/* ABA 3: DESPESAS, SERVIÇOS & LEMBRETES DE PARCELAS */}
+        {activeTab === 'expenses' &&
+          (() => {
+            const todayStr = new Date().toISOString().split('T')[0];
 
-            <div className="bg-[#14181F] rounded-2xl border border-zinc-800 overflow-hidden">
-              <div className="p-4 border-b border-zinc-800 flex justify-between items-center">
-                <span className="font-bold text-xs uppercase tracking-wider text-zinc-400">
-                  Histórico ({vehicleExpenses.length})
-                </span>
-                <span className="font-mono-tech text-sm font-bold text-amber-400">
-                  Total: R$ {totalSpent.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                </span>
-              </div>
-              {vehicleExpenses.length === 0 ? (
-                <p className="p-8 text-center text-xs text-zinc-500">
-                  Nenhum gasto registrado para este veículo.
-                </p>
-              ) : (
-                <div className="divide-y divide-zinc-800/80">
-                  {vehicleExpenses.map((exp) => (
-                    <div key={exp.id} className="p-4 flex items-center justify-between gap-3">
-                      <div>
-                        <span className="text-[11px] font-bold text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded">
-                          {exp.category}
-                        </span>
-                        <p className="font-semibold text-zinc-100 text-sm mt-1">
-                          {exp.description}
-                        </p>
-                        <span className="text-xs text-zinc-500 font-mono-tech">
-                          {new Date(exp.date + 'T12:00:00').toLocaleDateString('pt-BR')} •{' '}
-                          {exp.kmAtTime.toLocaleString('pt-BR')} km
-                        </span>
+            const sumOficina = vehicleExpenses
+              .filter((e) => e.category === 'Revisão/Oficina')
+              .reduce((acc, e) => acc + e.amount, 0);
+            const sumDocs = vehicleExpenses
+              .filter((e) => e.category === 'IPVA/Licenciamento' || e.category === 'Seguro/Multas')
+              .reduce((acc, e) => acc + e.amount, 0);
+            const sumEstetica = vehicleExpenses
+              .filter(
+                (e) => e.category === 'Estética/Cuidados' || e.category === 'Acessórios/Outros'
+              )
+              .reduce((acc, e) => acc + e.amount, 0);
+
+            const totalFutureInstallments = upcomingInstallments.reduce(
+              (acc, e) => acc + e.amount,
+              0
+            );
+
+            const filteredExpenses =
+              expFilter === 'Todos'
+                ? vehicleExpenses
+                : expFilter === 'Parcelas Futuras'
+                ? upcomingInstallments
+                : vehicleExpenses.filter((e) => e.category === expFilter);
+
+            const perInstallmentPreview =
+              Number(expAmount) > 0 && expInstallments > 1
+                ? Number(expAmount) / expInstallments
+                : null;
+
+            return (
+              <section className="space-y-5">
+                {/* Card de Lembrete de Parcelas a Vencer (aparece sempre que houver parcelas agendadas) */}
+                {upcomingInstallments.length > 0 && (
+                  <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <CalendarClock className="w-5 h-5 text-amber-400 shrink-0" />
+                        <div>
+                          <h3 className="font-bold text-sm text-amber-300">
+                            Lembrete de Parcelas a Vencer ({upcomingInstallments.length})
+                          </h3>
+                          <p className="text-xs text-amber-200/80">
+                            Próximo vencimento em{' '}
+                            <strong className="font-mono-tech">
+                              {new Date(
+                                upcomingInstallments[0].date + 'T12:00:00'
+                              ).toLocaleDateString('pt-BR')}
+                            </strong>{' '}
+                            • Saldo futuro:{' '}
+                            <strong className="font-mono-tech">
+                              R${' '}
+                              {totalFutureInstallments.toLocaleString('pt-BR', {
+                                minimumFractionDigits: 2
+                              })}
+                            </strong>
+                          </p>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span className="font-mono-tech font-bold text-white text-sm">
-                          R$ {exp.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                        </span>
-                        <button
-                          onClick={() => handleDeleteExpense(exp.id)}
-                          className="text-zinc-600 hover:text-rose-400 p-1"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+
+                      <button
+                        type="button"
+                        onClick={sendInstallmentReminderWhatsApp}
+                        className="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs px-3 py-2 rounded-xl flex items-center gap-1.5 transition"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        Enviar Lembrete WhatsApp
+                      </button>
                     </div>
-                  ))}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {upcomingInstallments.slice(0, 3).map((inst) => (
+                        <div
+                          key={inst.id}
+                          className="bg-[#0B0D10]/80 border border-amber-500/20 rounded-xl p-2.5 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="truncate">
+                            <span className="font-mono-tech text-[11px] text-amber-400 block">
+                              {new Date(inst.date + 'T12:00:00').toLocaleDateString('pt-BR')}
+                            </span>
+                            <span className="text-zinc-200 font-medium truncate block">
+                              {inst.description}
+                            </span>
+                          </div>
+                          <span className="font-mono-tech font-bold text-white shrink-0">
+                            R$ {inst.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Resumo por Categoria */}
+                <div className="bg-[#14181F] border border-zinc-800 rounded-2xl p-4 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-bold text-white text-sm">
+                        Despesas & Serviços (exceto combustível)
+                      </h3>
+                      <p className="text-xs text-zinc-400">
+                        Lance revisões, IPVA, seguro ou estética à vista ou parcelado (1x a 12x).
+                      </p>
+                    </div>
+                    <div className="bg-[#0B0D10] border border-zinc-800 px-3.5 py-2 rounded-xl shrink-0">
+                      <span className="text-[10px] uppercase tracking-wider text-zinc-500 block">
+                        Total Registrado
+                      </span>
+                      <span className="font-mono-tech font-bold text-base text-amber-400">
+                        R$ {totalSpent.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div className="bg-[#0B0D10] border border-zinc-800/80 rounded-xl p-3">
+                      <span className="text-[10px] uppercase tracking-wider text-zinc-500 block">
+                        Oficina & Peças
+                      </span>
+                      <strong className="font-mono-tech text-sm sm:text-base text-zinc-100 mt-0.5 block">
+                        R$ {sumOficina.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                      </strong>
+                    </div>
+                    <div className="bg-[#0B0D10] border border-zinc-800/80 rounded-xl p-3">
+                      <span className="text-[10px] uppercase tracking-wider text-zinc-500 block">
+                        IPVA & Seguro
+                      </span>
+                      <strong className="font-mono-tech text-sm sm:text-base text-zinc-100 mt-0.5 block">
+                        R$ {sumDocs.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                      </strong>
+                    </div>
+                    <div className="bg-[#0B0D10] border border-zinc-800/80 rounded-xl p-3">
+                      <span className="text-[10px] uppercase tracking-wider text-zinc-500 block">
+                        Estética & Extras
+                      </span>
+                      <strong className="font-mono-tech text-sm sm:text-base text-zinc-100 mt-0.5 block">
+                        R$ {sumEstetica.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                      </strong>
+                    </div>
+                  </div>
                 </div>
-              )}
-            </div>
-          </section>
-        )}
+
+                {/* Formulário de Lançamento com Parcelamento */}
+                <form
+                  onSubmit={handleAddExpense}
+                  className="bg-[#14181F] p-4 rounded-2xl border border-zinc-800 grid grid-cols-2 sm:grid-cols-6 gap-3 items-end"
+                >
+                  <div className="col-span-2 sm:col-span-2">
+                    <label className="text-[11px] text-zinc-400 block mb-1">Categoria</label>
+                    <select
+                      value={expCategory}
+                      onChange={(e) => setExpCategory(e.target.value as ExpenseCategory)}
+                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white"
+                    >
+                      <option value="Revisão/Oficina">Revisão / Oficina / Peças</option>
+                      <option value="IPVA/Licenciamento">IPVA / Licenciamento</option>
+                      <option value="Seguro/Multas">Seguro / Multas</option>
+                      <option value="Estética/Cuidados">Estética / Lavagem / Selante</option>
+                      <option value="Acessórios/Outros">Acessórios / Outros</option>
+                    </select>
+                  </div>
+
+                  <div className="col-span-2 sm:col-span-2">
+                    <label className="text-[11px] text-zinc-400 block mb-1">
+                      Descrição do Serviço
+                    </label>
+                    <input
+                      required
+                      placeholder="Ex: IPVA 2027 / Seguro / Revisão"
+                      value={expDesc}
+                      onChange={(e) => setExpDesc(e.target.value)}
+                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] text-zinc-400 block mb-1">1º Vencimento</label>
+                    <input
+                      type="date"
+                      value={expDate}
+                      onChange={(e) => setExpDate(e.target.value)}
+                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white font-mono-tech"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] text-zinc-400 block mb-1">Valor Total (R$)</label>
+                    <input
+                      required
+                      type="number"
+                      step="0.01"
+                      placeholder="0,00"
+                      value={expAmount}
+                      onChange={(e) => setExpAmount(e.target.value)}
+                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white font-mono-tech"
+                    />
+                  </div>
+
+                  <div className="col-span-2 sm:col-span-2">
+                    <label className="text-[11px] text-zinc-400 block mb-1">Parcelamento</label>
+                    <select
+                      value={expInstallments}
+                      onChange={(e) => setExpInstallments(Number(e.target.value))}
+                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white font-mono-tech"
+                    >
+                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => (
+                        <option key={n} value={n}>
+                          {n === 1 ? '1x (À vista)' : `${n}x mensais`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-span-2 sm:col-span-4 flex items-center justify-between gap-3">
+                    <span className="text-xs text-zinc-400 font-mono-tech">
+                      {perInstallmentPreview
+                        ? `${expInstallments}x de R$ ${perInstallmentPreview.toLocaleString('pt-BR', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2
+                          })}`
+                        : 'Lançamento único'}
+                    </span>
+                    <button
+                      type="submit"
+                      className="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold rounded-xl px-5 py-2.5 text-sm transition"
+                    >
+                      {expInstallments > 1 ? `Gerar ${expInstallments} Parcelas` : 'Registrar'}
+                    </button>
+                  </div>
+                </form>
+
+                {/* Filtros + Listagem */}
+                <div className="bg-[#14181F] rounded-2xl border border-zinc-800 overflow-hidden">
+                  <div className="p-3.5 border-b border-zinc-800 flex flex-wrap items-center gap-1.5">
+                    {[
+                      'Todos',
+                      'Parcelas Futuras',
+                      'Revisão/Oficina',
+                      'IPVA/Licenciamento',
+                      'Seguro/Multas',
+                      'Estética/Cuidados',
+                      'Acessórios/Outros'
+                    ].map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setExpFilter(cat)}
+                        className={`text-[11px] font-bold px-2.5 py-1 rounded-lg transition ${
+                          expFilter === cat
+                            ? 'bg-amber-500 text-zinc-950'
+                            : 'bg-[#0B0D10] text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+
+                  {filteredExpenses.length === 0 ? (
+                    <p className="p-8 text-center text-xs text-zinc-500">
+                      Nenhum lançamento encontrado neste filtro.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-zinc-800/80">
+                      {filteredExpenses.map((exp) => {
+                        const isScheduled = exp.date > todayStr;
+                        return (
+                          <div key={exp.id} className="p-4 flex items-center justify-between gap-3">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[11px] font-bold text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded">
+                                  {exp.category}
+                                </span>
+                                {isScheduled && (
+                                  <span className="text-[10px] font-bold text-sky-400 bg-sky-500/10 border border-sky-500/20 px-2 py-0.5 rounded">
+                                    A Vencer
+                                  </span>
+                                )}
+                              </div>
+                              <p className="font-semibold text-zinc-100 text-sm mt-1">
+                                {exp.description}
+                              </p>
+                              <span className="text-xs text-zinc-500 font-mono-tech">
+                                {new Date(exp.date + 'T12:00:00').toLocaleDateString('pt-BR')} •{' '}
+                                {exp.kmAtTime.toLocaleString('pt-BR')} km
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-3">
+                              <span className="font-mono-tech font-bold text-white text-sm">
+                                R$ {exp.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                              </span>
+                              <button
+                                onClick={() => handleDeleteExpense(exp.id)}
+                                className="text-zinc-600 hover:text-rose-400 p-1"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </section>
+            );
+          })()}
 
         {/* ABA 4: COPILOTO MECÂNICO */}
         {activeTab === 'copilot' && (
@@ -1595,7 +1876,7 @@ export default function App() {
         )}
       </main>
 
-      {/* Bottom Tab Bar Fixa (Experiência App Nativo no Celular) */}
+      {/* Bottom Tab Bar Fixa */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#14181F]/95 backdrop-blur-lg border-t border-zinc-800 px-2 pt-2 pb-safe no-print">
         <div className="grid grid-cols-5 gap-1">
           {navItems.map((tab) => {
@@ -1693,7 +1974,7 @@ export default function App() {
                     <select
                       value={newEngineType}
                       onChange={(e) => setNewEngineType(e.target.value as EngineProfile)}
-                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white mt-1"
+                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-white mt-1"
                     >
                       <option value="aspirado">Aspirado (1.0 / 1.6)</option>
                       <option value="turbo">Turbo (TSI / T200)</option>
