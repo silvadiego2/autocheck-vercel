@@ -17,13 +17,23 @@ import {
   Loader2,
   CheckCircle2,
   Lock,
-  LogOut
+  LogOut,
+  Fuel,
+  Pencil
 } from 'lucide-react';
-import { Vehicle, MaintenanceItem, ExpenseRecord, MaintenanceStatus, EngineProfile } from './types';
+import {
+  Vehicle,
+  MaintenanceItem,
+  ExpenseRecord,
+  FuelLog,
+  MaintenanceStatus,
+  EngineProfile
+} from './types';
 import { createPlanByProfile } from './data/defaultPlans';
 
-const STORAGE_VEHICLES = 'autocheck_vehicles_v2';
-const STORAGE_EXPENSES = 'autocheck_expenses_v2';
+const STORAGE_VEHICLES = 'autocheck_vehicles_v3';
+const STORAGE_EXPENSES = 'autocheck_expenses_v3';
+const STORAGE_FUEL = 'autocheck_fuel_v3';
 
 function evaluateItem(item: MaintenanceItem, currentKm: number) {
   const nextKm = item.lastDoneKm + item.intervalKm;
@@ -65,9 +75,10 @@ async function syncGarage(action: string, payload: unknown) {
 }
 
 export default function App() {
-  // Estado de Autenticação
+  // Autenticação
   const [authStatus, setAuthStatus] = useState<'checking' | 'locked' | 'unlocked'>('checking');
-  const [passwordRequired, setPasswordRequired] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [loginUser, setLoginUser] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -95,15 +106,24 @@ export default function App() {
     return saved ? JSON.parse(saved) : [];
   });
 
+  const [fuelLogs, setFuelLogs] = useState<FuelLog[]>(() => {
+    const saved = localStorage.getItem(STORAGE_FUEL);
+    return saved ? JSON.parse(saved) : [];
+  });
+
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>(() => vehicles[0]?.id || '');
-  const [activeTab, setActiveTab] = useState<'plan' | 'expenses' | 'copilot' | 'report'>('plan');
+  const [activeTab, setActiveTab] = useState<'plan' | 'fuel' | 'expenses' | 'copilot' | 'report'>(
+    'plan'
+  );
 
   // Modal de Cadastro com Busca por Placa (/api/placa)
   const [showNewVehicle, setShowNewVehicle] = useState(false);
   const [plateInput, setPlateInput] = useState('');
   const [isSearchingPlate, setIsSearchingPlate] = useState(false);
   const [plateLookupDone, setPlateLookupDone] = useState(false);
-  const [plateSourceBadge, setPlateSourceBadge] = useState<'detran_api' | 'fallback_manual' | null>(null);
+  const [plateSourceBadge, setPlateSourceBadge] = useState<'detran_api' | 'fallback_manual' | null>(
+    null
+  );
   const [plateError, setPlateError] = useState('');
 
   const [newModel, setNewModel] = useState('');
@@ -114,6 +134,16 @@ export default function App() {
   const [newEngineType, setNewEngineType] = useState<EngineProfile>('aspirado');
   const [newKm, setNewKm] = useState('');
 
+  // Modal de Edição / Exclusão de Veículo
+  const [showEditVehicle, setShowEditVehicle] = useState(false);
+  const [editPlate, setEditPlate] = useState('');
+  const [editModel, setEditModel] = useState('');
+  const [editYear, setEditYear] = useState('');
+  const [editFuel, setEditFuel] = useState('');
+  const [editEngineType, setEditEngineType] = useState<EngineProfile>('aspirado');
+  const [editKm, setEditKm] = useState('');
+  const [editMonthlyAvgKm, setEditMonthlyAvgKm] = useState('');
+
   // Novo Item Preventivo
   const [showNewItem, setShowNewItem] = useState(false);
   const [itemName, setItemName] = useState('');
@@ -121,6 +151,18 @@ export default function App() {
   const [itemKm, setItemKm] = useState('10000');
   const [itemMonths, setItemMonths] = useState('12');
   const [itemCost, setItemCost] = useState('250');
+
+  // Abastecimento & Comparador
+  const [fuelType, setFuelType] = useState<FuelLog['fuelType']>('Gasolina Comum');
+  const [fuelLiters, setFuelLiters] = useState('');
+  const [fuelPrice, setFuelPrice] = useState('');
+  const [fuelKm, setFuelKm] = useState('');
+  const [fuelFullTank, setFuelFullTank] = useState(true);
+
+  const [compGasPrice, setCompGasPrice] = useState('6.19');
+  const [compEthPrice, setCompEthPrice] = useState('4.19');
+  const [compGasKmL, setCompGasKmL] = useState('13.5');
+  const [compEthKmL, setCompEthKmL] = useState('9.4');
 
   // Gastos
   const [expDesc, setExpDesc] = useState('');
@@ -140,9 +182,9 @@ export default function App() {
   // Verifica sessão ao abrir o app
   useEffect(() => {
     fetch('/api/auth')
-      .then((r) => (r.ok ? r.json() : { authenticated: true, passwordRequired: false }))
+      .then((r) => (r.ok ? r.json() : { authenticated: true, authRequired: false }))
       .then((data) => {
-        setPasswordRequired(Boolean(data.passwordRequired));
+        setAuthRequired(Boolean(data.authRequired));
         setAuthStatus(data.authenticated ? 'unlocked' : 'locked');
       })
       .catch(() => {
@@ -150,7 +192,7 @@ export default function App() {
       });
   }, []);
 
-  // Carregamento inicial do Postgres da Vercel apenas após desbloquear
+  // Carregamento inicial do Postgres da Vercel após desbloquear
   useEffect(() => {
     if (authStatus !== 'unlocked') return;
 
@@ -170,11 +212,13 @@ export default function App() {
         if (Array.isArray(data?.expenses)) {
           setExpenses(data.expenses);
         }
+        if (Array.isArray(data?.fuelLogs)) {
+          setFuelLogs(data.fuelLogs);
+        }
       })
       .catch(() => {});
   }, [authStatus]);
 
-  // Cache local como espelho rápido
   useEffect(() => {
     localStorage.setItem(STORAGE_VEHICLES, JSON.stringify(vehicles));
   }, [vehicles]);
@@ -183,9 +227,13 @@ export default function App() {
     localStorage.setItem(STORAGE_EXPENSES, JSON.stringify(expenses));
   }, [expenses]);
 
+  useEffect(() => {
+    localStorage.setItem(STORAGE_FUEL, JSON.stringify(fuelLogs));
+  }, [fuelLogs]);
+
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!loginPassword.trim()) return;
+    if (!loginUser.trim() || !loginPassword.trim()) return;
 
     setIsLoggingIn(true);
     setLoginError('');
@@ -194,7 +242,7 @@ export default function App() {
       const res = await fetch('/api/auth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: loginPassword })
+        body: JSON.stringify({ username: loginUser, password: loginPassword })
       });
 
       if (res.ok) {
@@ -202,7 +250,7 @@ export default function App() {
         setAuthStatus('unlocked');
       } else {
         const data = await res.json();
-        setLoginError(data.error || 'Senha incorreta.');
+        setLoginError(data.error || 'Usuário ou senha incorretos.');
       }
     } catch {
       setLoginError('Erro ao conectar com o servidor.');
@@ -228,6 +276,59 @@ export default function App() {
         .sort((a, b) => b.date.localeCompare(a.date)),
     [expenses, currentVehicle]
   );
+
+  const vehicleFuelLogs = useMemo(
+    () =>
+      fuelLogs
+        .filter((f) => f.vehicleId === currentVehicle?.id)
+        .sort((a, b) => b.kmAtTime - a.kmAtTime || b.date.localeCompare(a.date)),
+    [fuelLogs, currentVehicle]
+  );
+
+  const fuelMetrics = useMemo(() => {
+    const sortedAsc = [...vehicleFuelLogs].sort((a, b) => a.kmAtTime - b.kmAtTime);
+    const enriched = sortedAsc.map((log, idx) => {
+      if (idx === 0 || !log.fullTank || !sortedAsc[idx - 1].fullTank) {
+        return {
+          ...log,
+          kmDriven: 0,
+          kmPerLiter: null as number | null,
+          costPerKm: null as number | null
+        };
+      }
+      const kmDriven = log.kmAtTime - sortedAsc[idx - 1].kmAtTime;
+      if (kmDriven <= 0 || log.liters <= 0) {
+        return { ...log, kmDriven: 0, kmPerLiter: null, costPerKm: null };
+      }
+      const kmPerLiter = kmDriven / log.liters;
+      const costPerKm = log.totalAmount / kmDriven;
+      return { ...log, kmDriven, kmPerLiter, costPerKm };
+    });
+
+    const validSegments = enriched.filter((e) => e.kmPerLiter !== null);
+    const avgKmL =
+      validSegments.length > 0
+        ? validSegments.reduce((acc, s) => acc + (s.kmPerLiter || 0), 0) / validSegments.length
+        : null;
+    const avgCostKm =
+      validSegments.length > 0
+        ? validSegments.reduce((acc, s) => acc + (s.costPerKm || 0), 0) / validSegments.length
+        : null;
+
+    const totalFuelSpent = vehicleFuelLogs.reduce((acc, l) => acc + l.totalAmount, 0);
+    const kmSpan =
+      sortedAsc.length >= 2 ? sortedAsc[sortedAsc.length - 1].kmAtTime - sortedAsc[0].kmAtTime : 0;
+    const totalMaintenanceSpent = vehicleExpenses.reduce((acc, e) => acc + e.amount, 0);
+    const tcoPerKm = kmSpan > 0 ? (totalFuelSpent + totalMaintenanceSpent) / kmSpan : null;
+
+    return {
+      list: enriched.reverse(),
+      avgKmL,
+      avgCostKm,
+      totalFuelSpent,
+      tcoPerKm
+    };
+  }, [vehicleFuelLogs, vehicleExpenses]);
 
   const stats = useMemo(() => {
     if (!currentVehicle) return { ok: 0, warning: 0, overdue: 0, annualForecast: 0 };
@@ -331,6 +432,59 @@ export default function App() {
     setNewKm('');
   };
 
+  const openEditVehicleModal = () => {
+    if (!currentVehicle) return;
+    setEditPlate(currentVehicle.plate);
+    setEditModel(currentVehicle.brandModel);
+    setEditYear(currentVehicle.year);
+    setEditFuel(currentVehicle.fuel);
+    setEditEngineType(currentVehicle.engineType);
+    setEditKm(String(currentVehicle.currentKm));
+    setEditMonthlyAvgKm(String(currentVehicle.monthlyAvgKm || 1000));
+    setShowEditVehicle(true);
+  };
+
+  const handleSaveEditVehicle = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentVehicle || !editModel.trim()) return;
+
+    const updated: Vehicle = {
+      ...currentVehicle,
+      plate: editPlate.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || currentVehicle.plate,
+      brandModel: editModel.trim(),
+      year: editYear.trim() || currentVehicle.year,
+      fuel: editFuel.trim() || currentVehicle.fuel,
+      engineType: editEngineType,
+      currentKm: Math.max(0, Number(editKm) || 0),
+      monthlyAvgKm: Math.max(100, Number(editMonthlyAvgKm) || 1000)
+    };
+
+    setVehicles((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+    syncGarage('UPDATE_VEHICLE', { vehicle: updated });
+    setShowEditVehicle(false);
+  };
+
+  const handleDeleteVehicle = () => {
+    if (!currentVehicle) return;
+    if (vehicles.length <= 1) {
+      alert('Cadastre outro veículo antes de excluir o único veículo da garagem.');
+      return;
+    }
+    const confirmed = window.confirm(
+      `Excluir permanentemente ${currentVehicle.brandModel} (${currentVehicle.plate}) e todo o seu histórico?`
+    );
+    if (!confirmed) return;
+
+    const targetId = currentVehicle.id;
+    const remaining = vehicles.filter((v) => v.id !== targetId);
+    setVehicles(remaining);
+    setSelectedVehicleId(remaining[0].id);
+    setExpenses((prev) => prev.filter((e) => e.vehicleId !== targetId));
+    setFuelLogs((prev) => prev.filter((f) => f.vehicleId !== targetId));
+    syncGarage('DELETE_VEHICLE', { vehicleId: targetId });
+    setShowEditVehicle(false);
+  };
+
   const handleUpdateKm = (newVal: number) => {
     if (!currentVehicle || isNaN(newVal) || newVal < 0) return;
     setVehicles((prev) =>
@@ -397,6 +551,47 @@ export default function App() {
     syncGarage('ADD_ITEM', { vehicleId: currentVehicle.id, item: newItem });
     setShowNewItem(false);
     setItemName('');
+  };
+
+  const handleAddFuelLog = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentVehicle) return;
+    const liters = Number(fuelLiters);
+    const price = Number(fuelPrice);
+    const km = Number(fuelKm) || currentVehicle.currentKm;
+    if (liters <= 0 || price <= 0) return;
+
+    const totalAmount = Number((liters * price).toFixed(2));
+    const newLog: FuelLog = {
+      id: crypto.randomUUID(),
+      vehicleId: currentVehicle.id,
+      date: new Date().toISOString().split('T')[0],
+      fuelType,
+      liters,
+      pricePerLiter: price,
+      totalAmount,
+      kmAtTime: km,
+      fullTank: fuelFullTank
+    };
+
+    setFuelLogs((prev) => [newLog, ...prev]);
+
+    const shouldUpdateKm = km > currentVehicle.currentKm;
+    if (shouldUpdateKm) {
+      setVehicles((prev) =>
+        prev.map((v) => (v.id === currentVehicle.id ? { ...v, currentKm: km } : v))
+      );
+    }
+
+    syncGarage('ADD_FUEL', { fuelLog: newLog, updateVehicleKm: shouldUpdateKm });
+    setFuelLiters('');
+    setFuelPrice('');
+    setFuelKm('');
+  };
+
+  const handleDeleteFuelLog = (fuelLogId: string) => {
+    setFuelLogs((prev) => prev.filter((f) => f.id !== fuelLogId));
+    syncGarage('DELETE_FUEL', { fuelLogId });
   };
 
   const handleAddExpense = (e: React.FormEvent) => {
@@ -486,7 +681,6 @@ export default function App() {
     }
   };
 
-  // Tela de carregamento inicial da sessão
   if (authStatus === 'checking') {
     return (
       <div className="min-h-screen bg-slate-900 flex items-center justify-center text-white">
@@ -495,7 +689,6 @@ export default function App() {
     );
   }
 
-  // Tela de Bloqueio por Senha (APP_PASSWORD)
   if (authStatus === 'locked') {
     return (
       <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
@@ -507,23 +700,43 @@ export default function App() {
             <div className="bg-emerald-100 text-emerald-700 p-3 rounded-2xl">
               <Lock className="w-7 h-7" />
             </div>
-            <h1 className="text-xl font-bold text-slate-900">AutoCheck Protegido</h1>
+            <h1 className="text-xl font-bold text-slate-900">Acesso ao AutoCheck</h1>
             <p className="text-xs text-slate-500">
-              Digite a senha de acesso configurada na Vercel para visualizar seus veículos.
+              Informe seu usuário e senha configurados na Vercel.
             </p>
           </div>
 
-          <div>
-            <input
-              type="password"
-              required
-              autoFocus
-              placeholder="Senha de acesso"
-              value={loginPassword}
-              onChange={(e) => setLoginPassword(e.target.value)}
-              className="w-full border border-slate-300 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
-            />
-            {loginError && <p className="text-xs text-rose-600 mt-2 font-medium">{loginError}</p>}
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Usuário ou E-mail
+              </label>
+              <input
+                type="text"
+                required
+                autoFocus
+                autoComplete="username"
+                placeholder="Seu usuário"
+                value={loginUser}
+                onChange={(e) => setLoginUser(e.target.value)}
+                className="w-full border border-slate-300 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Senha</label>
+              <input
+                type="password"
+                required
+                autoComplete="current-password"
+                placeholder="••••••••"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                className="w-full border border-slate-300 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+              />
+            </div>
+
+            {loginError && <p className="text-xs text-rose-600 font-medium">{loginError}</p>}
           </div>
 
           <button
@@ -531,7 +744,7 @@ export default function App() {
             disabled={isLoggingIn}
             className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-3 rounded-xl text-sm flex items-center justify-center gap-2 transition disabled:opacity-60"
           >
-            {isLoggingIn ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Desbloquear Garagem'}
+            {isLoggingIn ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Entrar na Garagem'}
           </button>
         </form>
       </div>
@@ -569,16 +782,23 @@ export default function App() {
               ))}
             </select>
             <button
+              onClick={openEditVehicleModal}
+              title="Editar ou excluir veículo atual"
+              className="bg-slate-800 hover:bg-slate-700 text-slate-200 p-2 rounded-lg transition"
+            >
+              <Pencil className="w-4 h-4" />
+            </button>
+            <button
               onClick={() => setShowNewVehicle(true)}
               className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5"
             >
               <Search className="w-4 h-4" />
               <span>Buscar Placa</span>
             </button>
-            {passwordRequired && (
+            {authRequired && (
               <button
                 onClick={handleLogout}
-                title="Bloquear acesso"
+                title="Sair / Bloquear"
                 className="bg-slate-800 hover:bg-slate-700 text-slate-300 p-2 rounded-lg transition"
               >
                 <LogOut className="w-4 h-4" />
@@ -655,6 +875,7 @@ export default function App() {
         <nav className="flex gap-2 border-b border-slate-200 overflow-x-auto no-print">
           {[
             { id: 'plan', label: 'Plano do Manual', icon: Wrench },
+            { id: 'fuel', label: 'Abastecimento & KM', icon: Fuel },
             { id: 'expenses', label: 'Gastos & Histórico', icon: Receipt },
             { id: 'copilot', label: 'Copiloto Mecânico', icon: Bot },
             { id: 'report', label: 'Dossiê / Previsão', icon: ShieldCheck }
@@ -817,7 +1038,236 @@ export default function App() {
           </section>
         )}
 
-        {/* ABA 2: GASTOS */}
+        {/* ABA 2: ABASTECIMENTO & CUSTO POR KM */}
+        {activeTab === 'fuel' && (
+          <section className="space-y-6">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="bg-white p-4 rounded-xl border border-slate-200">
+                <span className="text-xs text-slate-500 block">Média Real (Tanque Cheio)</span>
+                <strong className="text-xl font-bold text-slate-900">
+                  {fuelMetrics.avgKmL ? `${fuelMetrics.avgKmL.toFixed(2)} km/L` : '—'}
+                </strong>
+              </div>
+              <div className="bg-white p-4 rounded-xl border border-slate-200">
+                <span className="text-xs text-slate-500 block">Custo Combustível / KM</span>
+                <strong className="text-xl font-bold text-emerald-700">
+                  {fuelMetrics.avgCostKm ? `R$ ${fuelMetrics.avgCostKm.toFixed(2)}/km` : '—'}
+                </strong>
+              </div>
+              <div className="bg-white p-4 rounded-xl border border-slate-200">
+                <span className="text-xs text-slate-500 block">Custo Total (Fuel + Oficina)</span>
+                <strong className="text-xl font-bold text-slate-900">
+                  {fuelMetrics.tcoPerKm ? `R$ ${fuelMetrics.tcoPerKm.toFixed(2)}/km` : '—'}
+                </strong>
+              </div>
+              <div className="bg-white p-4 rounded-xl border border-slate-200">
+                <span className="text-xs text-slate-500 block">Total Abastecido</span>
+                <strong className="text-xl font-bold text-slate-900">
+                  R$ {fuelMetrics.totalFuelSpent.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                </strong>
+              </div>
+            </div>
+
+            {(() => {
+              const gPrice = Number(compGasPrice) || 0;
+              const ePrice = Number(compEthPrice) || 0;
+              const gKmL = Number(compGasKmL) || 1;
+              const eKmL = Number(compEthKmL) || 1;
+              const gasCostKm = gPrice / gKmL;
+              const ethCostKm = ePrice / eKmL;
+              const parity = gPrice > 0 ? (ePrice / gPrice) * 100 : 0;
+              const ethWins = ethCostKm < gasCostKm;
+
+              return (
+                <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-bold text-slate-900 text-sm">
+                        Comparador Real: Etanol vs. Gasolina (Custo por KM)
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Calcula pelo rendimento real do veículo em vez da regra genérica de 70%.
+                      </p>
+                    </div>
+                    <span
+                      className={`text-xs font-bold px-3 py-1.5 rounded-full ${
+                        ethWins
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {ethWins
+                        ? `Compensa ETANOL (R$ ${ethCostKm.toFixed(2)}/km vs R$ ${gasCostKm.toFixed(2)}/km)`
+                        : `Compensa GASOLINA (R$ ${gasCostKm.toFixed(2)}/km vs R$ ${ethCostKm.toFixed(2)}/km)`}{' '}
+                      • Relação {parity.toFixed(0)}%
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                    <div>
+                      <label className="text-slate-500 block mb-1">Preço Gasolina (R$/L)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={compGasPrice}
+                        onChange={(e) => setCompGasPrice(e.target.value)}
+                        className="w-full border rounded-lg px-3 py-2 font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-slate-500 block mb-1">Média Gasolina (km/L)</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={compGasKmL}
+                        onChange={(e) => setCompGasKmL(e.target.value)}
+                        className="w-full border rounded-lg px-3 py-2 font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-slate-500 block mb-1">Preço Etanol (R$/L)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={compEthPrice}
+                        onChange={(e) => setCompEthPrice(e.target.value)}
+                        className="w-full border rounded-lg px-3 py-2 font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-slate-500 block mb-1">Média Etanol (km/L)</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={compEthKmL}
+                        onChange={(e) => setCompEthKmL(e.target.value)}
+                        className="w-full border rounded-lg px-3 py-2 font-semibold"
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <form
+              onSubmit={handleAddFuelLog}
+              className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
+            >
+              <div>
+                <label className="text-xs text-slate-500 block mb-1">Combustível</label>
+                <select
+                  value={fuelType}
+                  onChange={(e) => setFuelType(e.target.value as FuelLog['fuelType'])}
+                  className="w-full border rounded-lg px-3 py-2 text-sm"
+                >
+                  <option>Gasolina Comum</option>
+                  <option>Gasolina Aditivada</option>
+                  <option>Etanol</option>
+                  <option>Diesel</option>
+                  <option>GNV</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs text-slate-500 block mb-1">Litros</label>
+                <input
+                  required
+                  type="number"
+                  step="0.01"
+                  placeholder="38.50"
+                  value={fuelLiters}
+                  onChange={(e) => setFuelLiters(e.target.value)}
+                  className="w-full border rounded-lg px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-500 block mb-1">Preço/L (R$)</label>
+                <input
+                  required
+                  type="number"
+                  step="0.001"
+                  placeholder="6.19"
+                  value={fuelPrice}
+                  onChange={(e) => setFuelPrice(e.target.value)}
+                  className="w-full border rounded-lg px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-500 block mb-1">Hodômetro (km)</label>
+                <input
+                  required
+                  type="number"
+                  placeholder={String(currentVehicle.currentKm)}
+                  value={fuelKm}
+                  onChange={(e) => setFuelKm(e.target.value)}
+                  className="w-full border rounded-lg px-3 py-2 text-sm"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-700 py-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={fuelFullTank}
+                  onChange={(e) => setFuelFullTank(e.target.checked)}
+                  className="rounded text-emerald-600"
+                />
+                Tanque cheio
+              </label>
+              <button
+                type="submit"
+                className="bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg px-4 py-2 text-sm"
+              >
+                Registrar
+              </button>
+            </form>
+
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+              <div className="p-4 bg-slate-50 border-b border-slate-200 font-semibold text-sm text-slate-700">
+                Histórico de Abastecimentos ({fuelMetrics.list.length})
+              </div>
+              {fuelMetrics.list.length === 0 ? (
+                <p className="p-8 text-center text-sm text-slate-500">
+                  Registre ao menos dois abastecimentos de tanque cheio para calcular automaticamente a média km/L e o custo por km.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {fuelMetrics.list.map((log) => (
+                    <div key={log.id} className="p-4 flex flex-wrap items-center justify-between gap-4">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold bg-slate-100 text-slate-800 px-2 py-0.5 rounded">
+                            {log.fuelType}
+                          </span>
+                          {log.kmPerLiter && (
+                            <span className="text-xs font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded">
+                              {log.kmPerLiter.toFixed(2)} km/L • R$ {log.costPerKm?.toFixed(2)}/km
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          {new Date(log.date + 'T12:00:00').toLocaleDateString('pt-BR')} •{' '}
+                          {log.kmAtTime.toLocaleString('pt-BR')} km • {log.liters.toFixed(2)} L a R${' '}
+                          {log.pricePerLiter.toFixed(2)}/L
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-bold text-slate-900 text-sm">
+                          R$ {log.totalAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                        </span>
+                        <button
+                          onClick={() => handleDeleteFuelLog(log.id)}
+                          className="text-slate-400 hover:text-rose-600"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* ABA 3: GASTOS */}
         {activeTab === 'expenses' && (
           <section className="space-y-6">
             <form
@@ -837,7 +1287,7 @@ export default function App() {
               </select>
               <input
                 required
-                placeholder="Descrição (ex: Abastecimento Etanol)"
+                placeholder="Descrição (ex: Alinhamento / IPVA)"
                 value={expDesc}
                 onChange={(e) => setExpDesc(e.target.value)}
                 className="sm:col-span-2 border rounded-lg px-3 py-2 text-sm"
@@ -905,7 +1355,7 @@ export default function App() {
           </section>
         )}
 
-        {/* ABA 3: COPILOTO */}
+        {/* ABA 4: COPILOTO */}
         {activeTab === 'copilot' && (
           <section className="grid grid-cols-1 md:grid-cols-3 gap-6">
             <div className="space-y-2">
@@ -968,7 +1418,7 @@ export default function App() {
           </section>
         )}
 
-        {/* ABA 4: DOSSIÊ */}
+        {/* ABA 5: DOSSIÊ */}
         {activeTab === 'report' && (
           <section className="bg-white rounded-2xl border border-slate-200 p-6 space-y-6">
             <div className="flex justify-between items-start border-b pb-4">
@@ -1027,7 +1477,6 @@ export default function App() {
           >
             <h3 className="font-bold text-lg text-slate-900">Cadastrar Veículo pela Placa</h3>
 
-            {/* Passo 1: Consulta DETRAN */}
             <div>
               <label className="text-xs font-medium text-slate-600">Placa do Veículo</label>
               <div className="flex gap-2 mt-1">
@@ -1056,7 +1505,6 @@ export default function App() {
               {plateError && <p className="text-xs text-rose-600 mt-1">{plateError}</p>}
             </div>
 
-            {/* Passo 2: Dados retornados / confirmação */}
             {plateLookupDone && (
               <div className="space-y-3 pt-2 border-t border-slate-100">
                 <div className="flex items-center gap-1.5 text-xs">
@@ -1064,7 +1512,7 @@ export default function App() {
                   <span className="text-slate-600">
                     {plateSourceBadge === 'detran_api'
                       ? 'Dados preenchidos via base veicular DETRAN.'
-                      : 'Placa validada. Complete os dados abaixo (ou configure PLACA_API_TOKEN na Vercel).'}
+                      : 'Placa validada. Complete os dados abaixo.'}
                   </span>
                 </div>
 
@@ -1130,6 +1578,121 @@ export default function App() {
                 className="px-4 py-2 text-sm bg-emerald-600 text-white font-medium rounded-lg hover:bg-emerald-700 disabled:opacity-40"
               >
                 Gerar Plano do Manual
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Editar / Excluir Veículo */}
+      {showEditVehicle && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+          <form
+            onSubmit={handleSaveEditVehicle}
+            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-lg text-slate-900">Editar Veículo</h3>
+              <button
+                type="button"
+                onClick={handleDeleteVehicle}
+                className="text-xs font-semibold text-rose-600 hover:bg-rose-50 px-2.5 py-1.5 rounded-lg flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Excluir Veículo
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Placa</label>
+                  <input
+                    required
+                    maxLength={8}
+                    value={editPlate}
+                    onChange={(e) => setEditPlate(e.target.value.toUpperCase())}
+                    className="w-full border rounded-lg px-3 py-2 text-sm font-mono uppercase"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="text-xs font-medium text-slate-600">Marca / Modelo</label>
+                  <input
+                    required
+                    value={editModel}
+                    onChange={(e) => setEditModel(e.target.value)}
+                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Ano</label>
+                  <input
+                    value={editYear}
+                    onChange={(e) => setEditYear(e.target.value)}
+                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Combustível</label>
+                  <input
+                    value={editFuel}
+                    onChange={(e) => setEditFuel(e.target.value)}
+                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Perfil do Motor</label>
+                  <select
+                    value={editEngineType}
+                    onChange={(e) => setEditEngineType(e.target.value as EngineProfile)}
+                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                  >
+                    <option value="aspirado">Aspirado (1.0 / 1.6)</option>
+                    <option value="turbo">Turbo (TSI / T200 / TGDI)</option>
+                    <option value="flex_antigo">Correia Dentada / Pré-2016</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Média Mensal (km)</label>
+                  <input
+                    type="number"
+                    value={editMonthlyAvgKm}
+                    onChange={(e) => setEditMonthlyAvgKm(e.target.value)}
+                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-slate-600">Hodômetro Atual (km)</label>
+                <input
+                  type="number"
+                  value={editKm}
+                  onChange={(e) => setEditKm(e.target.value)}
+                  className="w-full border rounded-lg px-3 py-2 text-sm font-semibold"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowEditVehicle(false)}
+                className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 text-sm bg-emerald-600 text-white font-medium rounded-lg hover:bg-emerald-700"
+              >
+                Salvar Alterações
               </button>
             </div>
           </form>
