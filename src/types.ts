@@ -23,6 +23,18 @@ export interface ExpenseRecord {
   kmAtTime: number;
 }
 
+export interface FuelLog {
+  id: string;
+  vehicleId: string;
+  date: string;
+  fuelType: 'Gasolina Comum' | 'Gasolina Aditivada' | 'Etanol' | 'Diesel' | 'GNV';
+  liters: number;
+  pricePerLiter: number;
+  totalAmount: number;
+  kmAtTime: number;
+  fullTank: boolean;
+}
+
 export interface Vehicle {
   id: string;
   plate: string;
