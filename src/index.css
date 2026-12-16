@@ -2,11 +2,35 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #0B0D10;
+    color: #F4F4F5;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .font-mono-tech {
+    font-family: 'JetBrains Mono', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
 @media print {
   .no-print {
     display: none !important;
   }
   body {
-    background: white !important;
+    background: #ffffff !important;
+    color: #09090b !important;
+  }
+  .print-light {
+    background: #ffffff !important;
+    color: #09090b !important;
+    border-color: #e4e4e7 !important;
   }
 }
