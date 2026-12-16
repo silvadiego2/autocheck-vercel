@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  Car,
   Wrench,
   Plus,
   Receipt,
@@ -9,7 +8,7 @@ import {
   Printer,
   Gauge,
   Trash2,
-  RefreshCw,
+  Check,
   Send,
   ShieldCheck,
   TrendingUp,
@@ -19,7 +18,10 @@ import {
   Lock,
   LogOut,
   Fuel,
-  Pencil
+  Pencil,
+  AlertOctagon,
+  Clock,
+  ChevronRight
 } from 'lucide-react';
 import {
   Vehicle,
@@ -38,13 +40,22 @@ const STORAGE_FUEL = 'autocheck_fuel_v3';
 function evaluateItem(item: MaintenanceItem, currentKm: number) {
   const nextKm = item.lastDoneKm + item.intervalKm;
   const kmRemaining = nextKm - currentKm;
+  const kmUsed = Math.max(0, currentKm - item.lastDoneKm);
+  const kmProgress =
+    item.intervalKm >= 999999 ? 0 : Math.min(100, Math.round((kmUsed / item.intervalKm) * 100));
 
   const lastDate = new Date(item.lastDoneDate + 'T12:00:00');
   const nextDate = new Date(lastDate);
   nextDate.setMonth(nextDate.getMonth() + item.intervalMonths);
 
   const today = new Date();
-  const daysRemaining = Math.ceil((nextDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  const msPerDay = 1000 * 60 * 60 * 24;
+  const daysRemaining = Math.ceil((nextDate.getTime() - today.getTime()) / msPerDay);
+  const totalDays = Math.max(1, Math.ceil((nextDate.getTime() - lastDate.getTime()) / msPerDay));
+  const daysElapsed = Math.max(0, totalDays - daysRemaining);
+  const dateProgress = Math.min(100, Math.round((daysElapsed / totalDays) * 100));
+
+  const wearPercent = Math.max(kmProgress, dateProgress);
 
   let status: MaintenanceStatus = 'ok';
   if (kmRemaining <= 0 || daysRemaining <= 0) {
@@ -58,6 +69,7 @@ function evaluateItem(item: MaintenanceItem, currentKm: number) {
     kmRemaining,
     nextDateFormatted: nextDate.toLocaleDateString('pt-BR'),
     daysRemaining,
+    wearPercent,
     status
   };
 }
@@ -75,7 +87,6 @@ async function syncGarage(action: string, payload: unknown) {
 }
 
 export default function App() {
-  // Autenticação
   const [authStatus, setAuthStatus] = useState<'checking' | 'locked' | 'unlocked'>('checking');
   const [authRequired, setAuthRequired] = useState(false);
   const [loginUser, setLoginUser] = useState('');
@@ -116,7 +127,7 @@ export default function App() {
     'plan'
   );
 
-  // Modal de Cadastro com Busca por Placa (/api/placa)
+  // Modal Cadastro Placa
   const [showNewVehicle, setShowNewVehicle] = useState(false);
   const [plateInput, setPlateInput] = useState('');
   const [isSearchingPlate, setIsSearchingPlate] = useState(false);
@@ -134,7 +145,7 @@ export default function App() {
   const [newEngineType, setNewEngineType] = useState<EngineProfile>('aspirado');
   const [newKm, setNewKm] = useState('');
 
-  // Modal de Edição / Exclusão de Veículo
+  // Modal Editar / Excluir Veículo
   const [showEditVehicle, setShowEditVehicle] = useState(false);
   const [editPlate, setEditPlate] = useState('');
   const [editModel, setEditModel] = useState('');
@@ -169,17 +180,16 @@ export default function App() {
   const [expCategory, setExpCategory] = useState<ExpenseRecord['category']>('Revisão/Oficina');
   const [expAmount, setExpAmount] = useState('');
 
-  // Copiloto IA (/api/copilot)
+  // Copiloto
   const [chatInput, setChatInput] = useState('');
   const [chatMessages, setChatMessages] = useState<{ role: 'user' | 'bot'; text: string }[]>([
     {
       role: 'bot',
-      text: 'Olá! Sou seu Copiloto Mecânico conectado ao servidor. Pergunte sobre luzes do painel, barulhos ou prazos do seu veículo.'
+      text: 'Telemetria pronta. Pergunte sobre luzes do painel, ruídos mecânicos, viscosidade de óleo ou peça um checklist pré-viagem.'
     }
   ]);
   const [isThinking, setIsThinking] = useState(false);
 
-  // Verifica sessão ao abrir o app
   useEffect(() => {
     fetch('/api/auth')
       .then((r) => (r.ok ? r.json() : { authenticated: true, authRequired: false }))
@@ -192,7 +202,6 @@ export default function App() {
       });
   }, []);
 
-  // Carregamento inicial do Postgres da Vercel após desbloquear
   useEffect(() => {
     if (authStatus !== 'unlocked') return;
 
@@ -253,7 +262,7 @@ export default function App() {
         setLoginError(data.error || 'Usuário ou senha incorretos.');
       }
     } catch {
-      setLoginError('Erro ao conectar com o servidor.');
+      setLoginError('Falha de conexão com o servidor.');
     } finally {
       setIsLoggingIn(false);
     }
@@ -356,7 +365,7 @@ export default function App() {
   const handleSearchPlate = async () => {
     const clean = plateInput.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
     if (clean.length < 7) {
-      setPlateError('Digite os 7 caracteres da placa (ex: ABC1D23).');
+      setPlateError('Informe os 7 caracteres da placa.');
       return;
     }
 
@@ -372,7 +381,7 @@ export default function App() {
       const data = await res.json();
 
       if (!res.ok) {
-        setPlateError(data.error || 'Não foi possível validar a placa.');
+        setPlateError(data.error || 'Placa inválida.');
         setIsSearchingPlate(false);
         return;
       }
@@ -623,17 +632,17 @@ export default function App() {
       .map((item) => ({ item, ev: evaluateItem(item, currentVehicle.currentKm) }))
       .filter(({ ev }) => ev.status !== 'ok');
 
-    let msg = `*AutoCheck — Plano Preventivo*\n`;
+    let msg = `*AutoCheck — Telemetria Preventiva*\n`;
     msg += `Veículo: *${currentVehicle.brandModel}* (${currentVehicle.plate})\n`;
-    msg += `Hodômetro atual: ${currentVehicle.currentKm.toLocaleString('pt-BR')} km\n\n`;
+    msg += `Hodômetro: ${currentVehicle.currentKm.toLocaleString('pt-BR')} km\n\n`;
 
     if (alerts.length === 0) {
-      msg += `Tudo em dia conforme o plano do manual!`;
+      msg += `Todos os sistemas em dia conforme o plano preventivo.`;
     } else {
-      msg += `*Itens próximos ou vencidos:*\n`;
+      msg += `*Alertas de Manutenção:*\n`;
       alerts.forEach(({ item, ev }) => {
-        const tag = ev.status === 'overdue' ? '[ATRASADO]' : '[PRÓXIMO]';
-        msg += `${tag} ${item.name} — Vence em ${ev.nextKm.toLocaleString('pt-BR')} km ou ${ev.nextDateFormatted}\n`;
+        const tag = ev.status === 'overdue' ? '[VENCIDO]' : '[PRÓXIMO]';
+        msg += `${tag} ${item.name} — ${ev.nextKm.toLocaleString('pt-BR')} km ou ${ev.nextDateFormatted}\n`;
       });
     }
 
@@ -669,12 +678,12 @@ export default function App() {
       const data = await res.json();
       setChatMessages((prev) => [
         ...prev,
-        { role: 'bot', text: data.reply || 'Não consegui analisar agora.' }
+        { role: 'bot', text: data.reply || 'Sem diagnóstico no momento.' }
       ]);
     } catch {
       setChatMessages((prev) => [
         ...prev,
-        { role: 'bot', text: 'Erro de comunicação com o servidor Vercel.' }
+        { role: 'bot', text: 'Falha de comunicação com o servidor.' }
       ]);
     } finally {
       setIsThinking(false);
@@ -683,33 +692,35 @@ export default function App() {
 
   if (authStatus === 'checking') {
     return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center text-white">
-        <Loader2 className="w-7 h-7 animate-spin text-emerald-400" />
+      <div className="min-h-screen bg-[#0B0D10] flex items-center justify-center">
+        <Loader2 className="w-7 h-7 animate-spin text-amber-500" />
       </div>
     );
   }
 
+  // Tela de Login estilo Cockpit
   if (authStatus === 'locked') {
     return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
+      <div className="min-h-screen bg-[#0B0D10] flex items-center justify-center p-4">
         <form
           onSubmit={handleUnlock}
-          className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-5 shadow-2xl"
+          className="bg-[#14181F] border border-zinc-800 rounded-3xl max-w-sm w-full p-7 space-y-6 shadow-2xl"
         >
-          <div className="flex flex-col items-center text-center space-y-2">
-            <div className="bg-emerald-100 text-emerald-700 p-3 rounded-2xl">
-              <Lock className="w-7 h-7" />
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-mono-tech uppercase tracking-wider">
+              <Lock className="w-3.5 h-3.5" />
+              Acesso Restrito
             </div>
-            <h1 className="text-xl font-bold text-slate-900">Acesso ao AutoCheck</h1>
-            <p className="text-xs text-slate-500">
-              Informe seu usuário e senha configurados na Vercel.
+            <h1 className="text-2xl font-extrabold tracking-tight text-white">AutoCheck</h1>
+            <p className="text-xs text-zinc-400">
+              Identifique-se para acessar a garagem e telemetria dos veículos.
             </p>
           </div>
 
-          <div className="space-y-3">
+          <div className="space-y-4">
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Usuário ou E-mail
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+                Usuário
               </label>
               <input
                 type="text"
@@ -719,12 +730,14 @@ export default function App() {
                 placeholder="Seu usuário"
                 value={loginUser}
                 onChange={(e) => setLoginUser(e.target.value)}
-                className="w-full border border-slate-300 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                className="w-full bg-[#0B0D10] border border-zinc-800 text-white rounded-xl px-4 py-3 text-base sm:text-sm focus:border-amber-500 outline-none transition"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">Senha</label>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+                Senha
+              </label>
               <input
                 type="password"
                 required
@@ -732,17 +745,21 @@ export default function App() {
                 placeholder="••••••••"
                 value={loginPassword}
                 onChange={(e) => setLoginPassword(e.target.value)}
-                className="w-full border border-slate-300 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                className="w-full bg-[#0B0D10] border border-zinc-800 text-white rounded-xl px-4 py-3 text-base sm:text-sm focus:border-amber-500 outline-none transition"
               />
             </div>
 
-            {loginError && <p className="text-xs text-rose-600 font-medium">{loginError}</p>}
+            {loginError && (
+              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 px-3 py-2 rounded-lg">
+                {loginError}
+              </p>
+            )}
           </div>
 
           <button
             type="submit"
             disabled={isLoggingIn}
-            className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-3 rounded-xl text-sm flex items-center justify-center gap-2 transition disabled:opacity-60"
+            className="w-full bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-zinc-950 font-bold py-3.5 rounded-xl text-sm flex items-center justify-center gap-2 transition disabled:opacity-60"
           >
             {isLoggingIn ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Entrar na Garagem'}
           </button>
@@ -754,52 +771,63 @@ export default function App() {
   if (!currentVehicle) return null;
   const totalSpent = vehicleExpenses.reduce((acc, item) => acc + item.amount, 0);
 
+  const navItems = [
+    { id: 'plan', label: 'Plano', fullLabel: 'Plano Preventivo', icon: Wrench, badge: stats.overdue },
+    { id: 'fuel', label: 'Abastecer', fullLabel: 'Abastecimento & KM', icon: Fuel, badge: 0 },
+    { id: 'expenses', label: 'Gastos', fullLabel: 'Gastos & Oficina', icon: Receipt, badge: 0 },
+    { id: 'copilot', label: 'Copiloto', fullLabel: 'Copiloto IA', icon: Bot, badge: 0 },
+    { id: 'report', label: 'Laudo', fullLabel: 'Dossiê Revenda', icon: ShieldCheck, badge: 0 }
+  ] as const;
+
   return (
-    <div className="min-h-screen pb-16">
-      {/* Header */}
-      <header className="bg-slate-900 text-white border-b border-slate-800 no-print">
-        <div className="max-w-5xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <div className="bg-emerald-500 p-2 rounded-xl text-slate-950">
-              <Car className="w-6 h-6" />
+    <div className="min-h-screen bg-[#0B0D10] text-zinc-100 pb-24 md:pb-12">
+      {/* Top Bar Compacta */}
+      <header className="sticky top-0 z-30 bg-[#0B0D10]/90 backdrop-blur-md border-b border-zinc-800/80 no-print">
+        <div className="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-400 to-orange-600 flex items-center justify-center text-zinc-950 font-black text-sm shadow-lg shadow-amber-500/20">
+              AC
             </div>
-            <div>
-              <h1 className="font-bold text-lg tracking-tight leading-none">AutoCheck</h1>
-              <span className="text-xs text-slate-400">Consulta DETRAN & Plano Preventivo</span>
-            </div>
+            <span className="font-extrabold tracking-tight text-base text-white hidden sm:inline">
+              AutoCheck
+            </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          {/* Seletor de Veículo estilo Garagem */}
+          <div className="flex items-center gap-1.5 flex-1 max-w-md justify-end">
             <select
               value={currentVehicle.id}
               onChange={(e) => setSelectedVehicleId(e.target.value)}
-              className="bg-slate-800 border border-slate-700 text-sm rounded-lg px-3 py-2 text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="bg-[#14181F] border border-zinc-800 text-xs sm:text-sm font-semibold rounded-xl px-3 py-2 text-zinc-100 focus:border-amber-500 outline-none truncate max-w-[175px] sm:max-w-[240px]"
             >
               {vehicles.map((v) => (
                 <option key={v.id} value={v.id}>
-                  {v.brandModel} ({v.plate})
+                  {v.brandModel} • {v.plate}
                 </option>
               ))}
             </select>
+
             <button
               onClick={openEditVehicleModal}
-              title="Editar ou excluir veículo atual"
-              className="bg-slate-800 hover:bg-slate-700 text-slate-200 p-2 rounded-lg transition"
+              title="Editar ou excluir veículo"
+              className="p-2.5 rounded-xl bg-[#14181F] border border-zinc-800 text-zinc-300 hover:text-amber-400 hover:border-zinc-700 transition"
             >
               <Pencil className="w-4 h-4" />
             </button>
+
             <button
               onClick={() => setShowNewVehicle(true)}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5"
+              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs sm:text-sm font-bold flex items-center gap-1 shrink-0 transition"
             >
-              <Search className="w-4 h-4" />
-              <span>Buscar Placa</span>
+              <Plus className="w-4 h-4 stroke-[2.5]" />
+              <span className="hidden xs:inline">Placa</span>
             </button>
+
             {authRequired && (
               <button
                 onClick={handleLogout}
-                title="Sair / Bloquear"
-                className="bg-slate-800 hover:bg-slate-700 text-slate-300 p-2 rounded-lg transition"
+                title="Bloquear"
+                className="p-2.5 rounded-xl bg-[#14181F] border border-zinc-800 text-zinc-400 hover:text-rose-400 transition"
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -808,92 +836,123 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 pt-6 space-y-6">
-        {/* Card do Veículo */}
-        <section className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-0.5 text-xs font-mono font-bold bg-slate-100 border border-slate-300 rounded text-slate-800">
-                {currentVehicle.plate}
-              </span>
-              <span className="text-xs text-slate-500">
-                {currentVehicle.year} • {currentVehicle.fuel}
-                {currentVehicle.cityState ? ` • ${currentVehicle.cityState}` : ''}
-              </span>
-            </div>
-            <h2 className="text-xl font-bold text-slate-900">{currentVehicle.brandModel}</h2>
+      <main className="max-w-5xl mx-auto px-4 pt-5 space-y-5">
+        {/* Cluster Principal do Veículo */}
+        <section className="bg-[#14181F] border border-zinc-800/90 rounded-3xl p-5 print-light relative overflow-hidden">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            {/* Identificação + Placa Mercosul */}
+            <div className="space-y-3">
+              <div className="flex items-center gap-3">
+                {/* Mini Placa Mercosul */}
+                <div className="inline-flex flex-col rounded-md overflow-hidden border border-zinc-400 bg-white text-zinc-950 shadow-sm shrink-0">
+                  <div className="bg-[#003399] text-[7px] font-bold tracking-widest text-white text-center px-2 py-[1px]">
+                    BRASIL
+                  </div>
+                  <div className="font-mono-tech font-bold text-xs px-2.5 py-0.5 tracking-wider">
+                    {currentVehicle.plate}
+                  </div>
+                </div>
 
-            <div className="pt-2 flex items-center gap-2 no-print">
-              <Gauge className="w-4 h-4 text-emerald-600" />
-              <label className="text-xs font-medium text-slate-600">Hodômetro atual (km):</label>
-              <input
-                type="number"
-                value={currentVehicle.currentKm}
-                onChange={(e) => handleUpdateKm(Number(e.target.value))}
-                className="w-32 border border-slate-300 rounded-lg px-2.5 py-1 text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-emerald-500 outline-none"
-              />
-            </div>
-          </div>
+                <span className="text-xs font-medium text-zinc-400">
+                  {currentVehicle.year} • {currentVehicle.fuel}
+                  {currentVehicle.cityState ? ` • ${currentVehicle.cityState}` : ''}
+                </span>
+              </div>
 
-          <div className="grid grid-cols-3 gap-3 text-center">
-            <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5">
-              <div className="text-2xl font-bold text-emerald-700">{stats.ok}</div>
-              <div className="text-xs font-medium text-emerald-800">Em dia</div>
-            </div>
-            <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5">
-              <div className="text-2xl font-bold text-amber-700">{stats.warning}</div>
-              <div className="text-xs font-medium text-amber-800">Próximos</div>
-            </div>
-            <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5">
-              <div className="text-2xl font-bold text-rose-700">{stats.overdue}</div>
-              <div className="text-xs font-medium text-rose-800">Atrasados</div>
-            </div>
-          </div>
+              <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white print-light">
+                {currentVehicle.brandModel}
+              </h2>
 
-          <div className="flex flex-col gap-2 no-print">
-            <button
-              onClick={sendWhatsAppSummary}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 transition"
-            >
-              <MessageCircle className="w-4 h-4" />
-              Enviar Alerta WhatsApp
-            </button>
-            <button
-              onClick={() => {
-                setActiveTab('report');
-                setTimeout(() => window.print(), 200);
-              }}
-              className="bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-medium px-4 py-2 rounded-xl flex items-center justify-center gap-2 transition"
-            >
-              <Printer className="w-4 h-4" />
-              Laudo PDF Revenda
-            </button>
+              {/* Hodômetro Digital Interativo */}
+              <div className="inline-flex items-center gap-2.5 bg-[#0B0D10] border border-zinc-800 rounded-2xl px-3.5 py-2 no-print">
+                <Gauge className="w-4 h-4 text-amber-500 shrink-0" />
+                <span className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">
+                  KM
+                </span>
+                <input
+                  type="number"
+                  value={currentVehicle.currentKm}
+                  onChange={(e) => handleUpdateKm(Number(e.target.value))}
+                  className="w-28 bg-transparent font-mono-tech font-bold text-base text-amber-400 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Telemetria Rápida (3 Indicadores) */}
+            <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+              <div className="bg-[#0B0D10] border border-zinc-800/90 rounded-2xl p-3.5 text-center">
+                <div className="font-mono-tech text-2xl font-bold text-emerald-400">{stats.ok}</div>
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 mt-0.5">
+                  Em dia
+                </div>
+              </div>
+              <div className="bg-[#0B0D10] border border-zinc-800/90 rounded-2xl p-3.5 text-center">
+                <div className="font-mono-tech text-2xl font-bold text-amber-400">
+                  {stats.warning}
+                </div>
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 mt-0.5">
+                  Próximos
+                </div>
+              </div>
+              <div className="bg-[#0B0D10] border border-zinc-800/90 rounded-2xl p-3.5 text-center">
+                <div className="font-mono-tech text-2xl font-bold text-rose-400">
+                  {stats.overdue}
+                </div>
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 mt-0.5">
+                  Vencidos
+                </div>
+              </div>
+            </div>
+
+            {/* Ações Rápidas */}
+            <div className="grid grid-cols-2 lg:grid-cols-1 gap-2 no-print">
+              <button
+                onClick={sendWhatsAppSummary}
+                className="bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-semibold px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 transition"
+              >
+                <MessageCircle className="w-4 h-4 text-emerald-400" />
+                <span>WhatsApp</span>
+              </button>
+              <button
+                onClick={() => {
+                  setActiveTab('report');
+                  setTimeout(() => window.print(), 200);
+                }}
+                className="bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-semibold px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 transition"
+              >
+                <Printer className="w-4 h-4 text-amber-400" />
+                <span>Laudo PDF</span>
+              </button>
+            </div>
           </div>
         </section>
 
-        {/* Navegação */}
-        <nav className="flex gap-2 border-b border-slate-200 overflow-x-auto no-print">
-          {[
-            { id: 'plan', label: 'Plano do Manual', icon: Wrench },
-            { id: 'fuel', label: 'Abastecimento & KM', icon: Fuel },
-            { id: 'expenses', label: 'Gastos & Histórico', icon: Receipt },
-            { id: 'copilot', label: 'Copiloto Mecânico', icon: Bot },
-            { id: 'report', label: 'Dossiê / Previsão', icon: ShieldCheck }
-          ].map((tab) => {
+        {/* Navegação Desktop (Pill Bar) */}
+        <nav className="hidden md:flex items-center gap-1.5 bg-[#14181F] p-1.5 rounded-2xl border border-zinc-800/90 no-print">
+          {navItems.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id as any)}
-                className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 whitespace-nowrap transition ${
+                onClick={() => setActiveTab(tab.id)}
+                className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-bold transition ${
                   active
-                    ? 'border-emerald-600 text-emerald-700'
-                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                    ? 'bg-amber-500 text-zinc-950 shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60'
                 }`}
               >
                 <Icon className="w-4 h-4" />
-                {tab.label}
+                <span>{tab.fullLabel}</span>
+                {tab.badge > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono-tech ${
+                      active ? 'bg-zinc-950 text-amber-400' : 'bg-rose-500 text-white'
+                    }`}
+                  >
+                    {tab.badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -903,34 +962,37 @@ export default function App() {
         {activeTab === 'plan' && (
           <section className="space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-slate-800">
-                Cronograma Preventivo ({currentVehicle.engineType.toUpperCase()})
-              </h3>
+              <div>
+                <h3 className="font-bold text-base text-white">Plano de Manutenção</h3>
+                <p className="text-xs text-zinc-500">
+                  Perfil: <span className="uppercase text-zinc-300">{currentVehicle.engineType}</span> • O que vencer primeiro
+                </p>
+              </div>
               <button
                 onClick={() => setShowNewItem(!showNewItem)}
-                className="text-sm bg-slate-900 text-white px-3 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-1.5"
+                className="text-xs font-bold bg-[#14181F] hover:bg-zinc-800 border border-zinc-700 text-amber-400 px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition"
               >
                 <Plus className="w-4 h-4" />
-                Novo Item
+                Item
               </button>
             </div>
 
             {showNewItem && (
               <form
                 onSubmit={handleAddCustomItem}
-                className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-5 gap-3"
+                className="bg-[#14181F] p-4 rounded-2xl border border-zinc-800 grid grid-cols-1 sm:grid-cols-5 gap-3"
               >
                 <input
                   required
-                  placeholder="Ex: Fluido Câmbio"
+                  placeholder="Nome do item (ex: Correia)"
                   value={itemName}
                   onChange={(e) => setItemName(e.target.value)}
-                  className="sm:col-span-2 border rounded-lg px-3 py-2 text-sm"
+                  className="sm:col-span-2 bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white outline-none focus:border-amber-500"
                 />
                 <select
                   value={itemCategory}
                   onChange={(e) => setItemCategory(e.target.value as any)}
-                  className="border rounded-lg px-3 py-2 text-sm"
+                  className="bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white"
                 >
                   <option>Motor</option>
                   <option>Freios</option>
@@ -941,10 +1003,10 @@ export default function App() {
                 </select>
                 <input
                   type="number"
-                  placeholder="A cada (km)"
+                  placeholder="Intervalo KM"
                   value={itemKm}
                   onChange={(e) => setItemKm(e.target.value)}
-                  className="border rounded-lg px-3 py-2 text-sm"
+                  className="bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white"
                 />
                 <div className="flex gap-2">
                   <input
@@ -952,11 +1014,11 @@ export default function App() {
                     placeholder="Meses"
                     value={itemMonths}
                     onChange={(e) => setItemMonths(e.target.value)}
-                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white"
                   />
                   <button
                     type="submit"
-                    className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-medium"
+                    className="bg-amber-500 text-zinc-950 font-bold px-4 py-2.5 rounded-xl text-sm shrink-0"
                   >
                     Salvar
                   </button>
@@ -964,71 +1026,114 @@ export default function App() {
               </form>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {currentVehicle.maintenancePlan.map((item) => {
                 const ev = evaluateItem(item, currentVehicle.currentKm);
-                const badgeStyles = {
-                  ok: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-                  warning: 'bg-amber-100 text-amber-800 border-amber-200',
-                  overdue: 'bg-rose-100 text-rose-800 border-rose-200'
+
+                const barColor = {
+                  ok: 'bg-emerald-500',
+                  warning: 'bg-amber-500',
+                  overdue: 'bg-rose-500'
                 }[ev.status];
 
-                const badgeLabel = {
-                  ok: 'Em dia',
-                  warning: 'Próximo do prazo',
-                  overdue: 'Vencido / Atrasado'
+                const pillStyle = {
+                  ok: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+                  warning: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
+                  overdue: 'text-rose-400 bg-rose-500/10 border-rose-500/20'
+                }[ev.status];
+
+                const pillLabel = {
+                  ok: 'OK',
+                  warning: 'Atenção',
+                  overdue: 'Vencido'
                 }[ev.status];
 
                 return (
                   <div
                     key={item.id}
-                    className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col justify-between gap-4 shadow-sm"
+                    className="bg-[#14181F] border border-zinc-800/90 rounded-2xl p-4 flex flex-col justify-between gap-3.5"
                   >
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-xs font-medium text-slate-500 uppercase tracking-wider">
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">
                           {item.category}
                         </span>
                         <span
-                          className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${badgeStyles}`}
+                          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border flex items-center gap-1 ${pillStyle}`}
                         >
-                          {badgeLabel}
+                          {ev.status === 'overdue' && <AlertOctagon className="w-3 h-3" />}
+                          {ev.status === 'warning' && <Clock className="w-3 h-3" />}
+                          {pillLabel}
                         </span>
                       </div>
-                      <h4 className="font-bold text-slate-900 mt-1">{item.name}</h4>
 
-                      <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-slate-600 bg-slate-50 p-2.5 rounded-lg">
-                        <div>
-                          <span className="block text-slate-400">Vence por KM:</span>
-                          <strong className="text-slate-800">
-                            {item.intervalKm >= 999999
-                              ? 'Apenas por data'
-                              : `${ev.nextKm.toLocaleString('pt-BR')} km (${
-                                  ev.kmRemaining >= 0
-                                    ? `faltam ${ev.kmRemaining.toLocaleString('pt-BR')} km`
-                                    : `passou ${Math.abs(ev.kmRemaining).toLocaleString('pt-BR')} km`
-                                })`}
-                          </strong>
+                      <h4 className="font-bold text-zinc-100 text-sm sm:text-base leading-snug">
+                        {item.name}
+                      </h4>
+
+                      {/* Barra de Desgaste / Vida Útil */}
+                      <div className="space-y-1">
+                        <div className="h-1.5 w-full bg-zinc-800 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${barColor}`}
+                            style={{ width: `${ev.wearPercent}%` }}
+                          />
                         </div>
-                        <div>
-                          <span className="block text-slate-400">Vence por Data:</span>
-                          <strong className="text-slate-800">
-                            {ev.nextDateFormatted} ({ev.daysRemaining} dias)
-                          </strong>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
+                        <div className="bg-[#0B0D10] p-2.5 rounded-xl border border-zinc-800/70">
+                          <span className="text-[10px] uppercase text-zinc-500 block">
+                            Limite KM
+                          </span>
+                          <span className="font-mono-tech font-bold text-zinc-200">
+                            {item.intervalKm >= 999999
+                              ? 'Por data'
+                              : `${ev.nextKm.toLocaleString('pt-BR')} km`}
+                          </span>
+                          {item.intervalKm < 999999 && (
+                            <span
+                              className={`block text-[11px] mt-0.5 ${
+                                ev.kmRemaining < 0 ? 'text-rose-400' : 'text-zinc-400'
+                              }`}
+                            >
+                              {ev.kmRemaining >= 0
+                                ? `Restam ${ev.kmRemaining.toLocaleString('pt-BR')} km`
+                                : `Passou ${Math.abs(ev.kmRemaining).toLocaleString('pt-BR')} km`}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="bg-[#0B0D10] p-2.5 rounded-xl border border-zinc-800/70">
+                          <span className="text-[10px] uppercase text-zinc-500 block">
+                            Limite Data
+                          </span>
+                          <span className="font-mono-tech font-bold text-zinc-200">
+                            {ev.nextDateFormatted}
+                          </span>
+                          <span
+                            className={`block text-[11px] mt-0.5 ${
+                              ev.daysRemaining < 0 ? 'text-rose-400' : 'text-zinc-400'
+                            }`}
+                          >
+                            {ev.daysRemaining >= 0
+                              ? `Em ${ev.daysRemaining} dias`
+                              : `Há ${Math.abs(ev.daysRemaining)} dias`}
+                          </span>
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                      <span className="text-xs text-slate-500">
-                        Estimativa: <strong>R$ {item.estimatedCost}</strong>
+                    <div className="flex items-center justify-between pt-2 border-t border-zinc-800/80">
+                      <span className="text-xs text-zinc-400 font-mono-tech">
+                        Est. R$ {item.estimatedCost}
                       </span>
                       <button
                         onClick={() => handleMarkDone(item)}
-                        className="text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition"
+                        className="text-xs font-bold bg-zinc-800 hover:bg-amber-500 hover:text-zinc-950 text-zinc-100 px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition"
                       >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        Marcar como Feito Hoje
+                        <Check className="w-3.5 h-3.5" />
+                        Dar Baixa Hoje
                       </button>
                     </div>
                   </div>
@@ -1040,34 +1145,44 @@ export default function App() {
 
         {/* ABA 2: ABASTECIMENTO & CUSTO POR KM */}
         {activeTab === 'fuel' && (
-          <section className="space-y-6">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div className="bg-white p-4 rounded-xl border border-slate-200">
-                <span className="text-xs text-slate-500 block">Média Real (Tanque Cheio)</span>
-                <strong className="text-xl font-bold text-slate-900">
+          <section className="space-y-5">
+            {/* Métricas Reais */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="bg-[#14181F] p-4 rounded-2xl border border-zinc-800">
+                <span className="text-[11px] uppercase tracking-wider text-zinc-500 block">
+                  Média Real
+                </span>
+                <strong className="font-mono-tech text-xl font-bold text-white mt-1 block">
                   {fuelMetrics.avgKmL ? `${fuelMetrics.avgKmL.toFixed(2)} km/L` : '—'}
                 </strong>
               </div>
-              <div className="bg-white p-4 rounded-xl border border-slate-200">
-                <span className="text-xs text-slate-500 block">Custo Combustível / KM</span>
-                <strong className="text-xl font-bold text-emerald-700">
+              <div className="bg-[#14181F] p-4 rounded-2xl border border-zinc-800">
+                <span className="text-[11px] uppercase tracking-wider text-zinc-500 block">
+                  Custo Combustível
+                </span>
+                <strong className="font-mono-tech text-xl font-bold text-amber-400 mt-1 block">
                   {fuelMetrics.avgCostKm ? `R$ ${fuelMetrics.avgCostKm.toFixed(2)}/km` : '—'}
                 </strong>
               </div>
-              <div className="bg-white p-4 rounded-xl border border-slate-200">
-                <span className="text-xs text-slate-500 block">Custo Total (Fuel + Oficina)</span>
-                <strong className="text-xl font-bold text-slate-900">
+              <div className="bg-[#14181F] p-4 rounded-2xl border border-zinc-800">
+                <span className="text-[11px] uppercase tracking-wider text-zinc-500 block">
+                  Custo Total (TCO)
+                </span>
+                <strong className="font-mono-tech text-xl font-bold text-white mt-1 block">
                   {fuelMetrics.tcoPerKm ? `R$ ${fuelMetrics.tcoPerKm.toFixed(2)}/km` : '—'}
                 </strong>
               </div>
-              <div className="bg-white p-4 rounded-xl border border-slate-200">
-                <span className="text-xs text-slate-500 block">Total Abastecido</span>
-                <strong className="text-xl font-bold text-slate-900">
-                  R$ {fuelMetrics.totalFuelSpent.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+              <div className="bg-[#14181F] p-4 rounded-2xl border border-zinc-800">
+                <span className="text-[11px] uppercase tracking-wider text-zinc-500 block">
+                  Total Abastecido
+                </span>
+                <strong className="font-mono-tech text-xl font-bold text-white mt-1 block">
+                  R$ {fuelMetrics.totalFuelSpent.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}
                 </strong>
               </div>
             </div>
 
+            {/* Comparador Etanol vs Gasolina */}
             {(() => {
               const gPrice = Number(compGasPrice) || 0;
               const ePrice = Number(compEthPrice) || 0;
@@ -1079,69 +1194,69 @@ export default function App() {
               const ethWins = ethCostKm < gasCostKm;
 
               return (
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="bg-[#14181F] p-5 rounded-3xl border border-zinc-800 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
-                      <h3 className="font-bold text-slate-900 text-sm">
-                        Comparador Real: Etanol vs. Gasolina (Custo por KM)
+                      <h3 className="font-bold text-white text-sm">
+                        Etanol vs. Gasolina (Custo Real por KM)
                       </h3>
-                      <p className="text-xs text-slate-500">
-                        Calcula pelo rendimento real do veículo em vez da regra genérica de 70%.
+                      <p className="text-xs text-zinc-500">
+                        Comparação pelo rendimento do seu motor, sem regra fixa de 70%.
                       </p>
                     </div>
                     <span
-                      className={`text-xs font-bold px-3 py-1.5 rounded-full ${
+                      className={`text-xs font-mono-tech font-bold px-3 py-1.5 rounded-xl border self-start ${
                         ethWins
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-amber-100 text-amber-800'
+                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                          : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
                       }`}
                     >
                       {ethWins
-                        ? `Compensa ETANOL (R$ ${ethCostKm.toFixed(2)}/km vs R$ ${gasCostKm.toFixed(2)}/km)`
-                        : `Compensa GASOLINA (R$ ${gasCostKm.toFixed(2)}/km vs R$ ${ethCostKm.toFixed(2)}/km)`}{' '}
-                      • Relação {parity.toFixed(0)}%
+                        ? `ETANOL R$ ${ethCostKm.toFixed(2)}/km`
+                        : `GASOLINA R$ ${gasCostKm.toFixed(2)}/km`}{' '}
+                      ({parity.toFixed(0)}%)
                     </span>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                     <div>
-                      <label className="text-slate-500 block mb-1">Preço Gasolina (R$/L)</label>
+                      <label className="text-zinc-400 block mb-1">Gasolina (R$/L)</label>
                       <input
                         type="number"
                         step="0.01"
                         value={compGasPrice}
                         onChange={(e) => setCompGasPrice(e.target.value)}
-                        className="w-full border rounded-lg px-3 py-2 font-semibold"
+                        className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 font-mono-tech font-bold text-white text-base sm:text-sm"
                       />
                     </div>
                     <div>
-                      <label className="text-slate-500 block mb-1">Média Gasolina (km/L)</label>
+                      <label className="text-zinc-400 block mb-1">Média Gas. (km/L)</label>
                       <input
                         type="number"
                         step="0.1"
                         value={compGasKmL}
                         onChange={(e) => setCompGasKmL(e.target.value)}
-                        className="w-full border rounded-lg px-3 py-2 font-semibold"
+                        className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 font-mono-tech font-bold text-white text-base sm:text-sm"
                       />
                     </div>
                     <div>
-                      <label className="text-slate-500 block mb-1">Preço Etanol (R$/L)</label>
+                      <label className="text-zinc-400 block mb-1">Etanol (R$/L)</label>
                       <input
                         type="number"
                         step="0.01"
                         value={compEthPrice}
                         onChange={(e) => setCompEthPrice(e.target.value)}
-                        className="w-full border rounded-lg px-3 py-2 font-semibold"
+                        className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 font-mono-tech font-bold text-white text-base sm:text-sm"
                       />
                     </div>
                     <div>
-                      <label className="text-slate-500 block mb-1">Média Etanol (km/L)</label>
+                      <label className="text-zinc-400 block mb-1">Média Eta. (km/L)</label>
                       <input
                         type="number"
                         step="0.1"
                         value={compEthKmL}
                         onChange={(e) => setCompEthKmL(e.target.value)}
-                        className="w-full border rounded-lg px-3 py-2 font-semibold"
+                        className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 font-mono-tech font-bold text-white text-base sm:text-sm"
                       />
                     </div>
                   </div>
@@ -1149,16 +1264,17 @@ export default function App() {
               );
             })()}
 
+            {/* Formulário Novo Abastecimento */}
             <form
               onSubmit={handleAddFuelLog}
-              className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
+              className="bg-[#14181F] p-4 rounded-2xl border border-zinc-800 grid grid-cols-2 sm:grid-cols-6 gap-3 items-end"
             >
-              <div>
-                <label className="text-xs text-slate-500 block mb-1">Combustível</label>
+              <div className="col-span-2 sm:col-span-1">
+                <label className="text-[11px] text-zinc-400 block mb-1">Combustível</label>
                 <select
                   value={fuelType}
                   onChange={(e) => setFuelType(e.target.value as FuelLog['fuelType'])}
-                  className="w-full border rounded-lg px-3 py-2 text-sm"
+                  className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white"
                 >
                   <option>Gasolina Comum</option>
                   <option>Gasolina Aditivada</option>
@@ -1168,7 +1284,7 @@ export default function App() {
                 </select>
               </div>
               <div>
-                <label className="text-xs text-slate-500 block mb-1">Litros</label>
+                <label className="text-[11px] text-zinc-400 block mb-1">Litros</label>
                 <input
                   required
                   type="number"
@@ -1176,11 +1292,11 @@ export default function App() {
                   placeholder="38.50"
                   value={fuelLiters}
                   onChange={(e) => setFuelLiters(e.target.value)}
-                  className="w-full border rounded-lg px-3 py-2 text-sm"
+                  className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white font-mono-tech"
                 />
               </div>
               <div>
-                <label className="text-xs text-slate-500 block mb-1">Preço/L (R$)</label>
+                <label className="text-[11px] text-zinc-400 block mb-1">Preço/L</label>
                 <input
                   required
                   type="number"
@@ -1188,73 +1304,71 @@ export default function App() {
                   placeholder="6.19"
                   value={fuelPrice}
                   onChange={(e) => setFuelPrice(e.target.value)}
-                  className="w-full border rounded-lg px-3 py-2 text-sm"
+                  className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white font-mono-tech"
                 />
               </div>
               <div>
-                <label className="text-xs text-slate-500 block mb-1">Hodômetro (km)</label>
+                <label className="text-[11px] text-zinc-400 block mb-1">KM Atual</label>
                 <input
                   required
                   type="number"
                   placeholder={String(currentVehicle.currentKm)}
                   value={fuelKm}
                   onChange={(e) => setFuelKm(e.target.value)}
-                  className="w-full border rounded-lg px-3 py-2 text-sm"
+                  className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white font-mono-tech"
                 />
               </div>
-              <label className="flex items-center gap-2 text-xs text-slate-700 py-2.5 cursor-pointer">
+              <label className="flex items-center gap-2 text-xs text-zinc-300 py-3 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={fuelFullTank}
                   onChange={(e) => setFuelFullTank(e.target.checked)}
-                  className="rounded text-emerald-600"
+                  className="rounded accent-amber-500 w-4 h-4"
                 />
                 Tanque cheio
               </label>
               <button
                 type="submit"
-                className="bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg px-4 py-2 text-sm"
+                className="col-span-2 sm:col-span-1 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold rounded-xl px-4 py-2.5 text-sm transition"
               >
-                Registrar
+                Lançar
               </button>
             </form>
 
-            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-              <div className="p-4 bg-slate-50 border-b border-slate-200 font-semibold text-sm text-slate-700">
-                Histórico de Abastecimentos ({fuelMetrics.list.length})
+            {/* Histórico */}
+            <div className="bg-[#14181F] rounded-2xl border border-zinc-800 overflow-hidden">
+              <div className="p-4 border-b border-zinc-800 font-bold text-xs uppercase tracking-wider text-zinc-400">
+                Registros de Abastecimento ({fuelMetrics.list.length})
               </div>
               {fuelMetrics.list.length === 0 ? (
-                <p className="p-8 text-center text-sm text-slate-500">
-                  Registre ao menos dois abastecimentos de tanque cheio para calcular automaticamente a média km/L e o custo por km.
+                <p className="p-8 text-center text-xs text-zinc-500">
+                  Lance dois abastecimentos de tanque cheio para calcular a média km/L automaticamente.
                 </p>
               ) : (
-                <div className="divide-y divide-slate-100">
+                <div className="divide-y divide-zinc-800/80">
                   {fuelMetrics.list.map((log) => (
-                    <div key={log.id} className="p-4 flex flex-wrap items-center justify-between gap-4">
+                    <div key={log.id} className="p-4 flex items-center justify-between gap-3">
                       <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold bg-slate-100 text-slate-800 px-2 py-0.5 rounded">
-                            {log.fuelType}
-                          </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-bold text-zinc-200">{log.fuelType}</span>
                           {log.kmPerLiter && (
-                            <span className="text-xs font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded">
+                            <span className="font-mono-tech text-[11px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20 px-2 py-0.5 rounded-md">
                               {log.kmPerLiter.toFixed(2)} km/L • R$ {log.costPerKm?.toFixed(2)}/km
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-slate-500 mt-1">
+                        <p className="text-xs text-zinc-500 mt-1 font-mono-tech">
                           {new Date(log.date + 'T12:00:00').toLocaleDateString('pt-BR')} •{' '}
-                          {log.kmAtTime.toLocaleString('pt-BR')} km • {log.liters.toFixed(2)} L a R${' '}
-                          {log.pricePerLiter.toFixed(2)}/L
+                          {log.kmAtTime.toLocaleString('pt-BR')} km • {log.liters.toFixed(1)}L
                         </p>
                       </div>
                       <div className="flex items-center gap-3">
-                        <span className="font-bold text-slate-900 text-sm">
+                        <span className="font-mono-tech font-bold text-white text-sm">
                           R$ {log.totalAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                         </span>
                         <button
                           onClick={() => handleDeleteFuelLog(log.id)}
-                          className="text-slate-400 hover:text-rose-600"
+                          className="text-zinc-600 hover:text-rose-400 p-1"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1269,15 +1383,15 @@ export default function App() {
 
         {/* ABA 3: GASTOS */}
         {activeTab === 'expenses' && (
-          <section className="space-y-6">
+          <section className="space-y-5">
             <form
               onSubmit={handleAddExpense}
-              className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-5 gap-3"
+              className="bg-[#14181F] p-4 rounded-2xl border border-zinc-800 grid grid-cols-1 sm:grid-cols-5 gap-3"
             >
               <select
                 value={expCategory}
                 onChange={(e) => setExpCategory(e.target.value as any)}
-                className="border rounded-lg px-3 py-2 text-sm"
+                className="bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white"
               >
                 <option>Revisão/Oficina</option>
                 <option>Combustível</option>
@@ -1290,7 +1404,7 @@ export default function App() {
                 placeholder="Descrição (ex: Alinhamento / IPVA)"
                 value={expDesc}
                 onChange={(e) => setExpDesc(e.target.value)}
-                className="sm:col-span-2 border rounded-lg px-3 py-2 text-sm"
+                className="sm:col-span-2 bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white"
               />
               <input
                 required
@@ -1299,50 +1413,52 @@ export default function App() {
                 placeholder="Valor (R$)"
                 value={expAmount}
                 onChange={(e) => setExpAmount(e.target.value)}
-                className="border rounded-lg px-3 py-2 text-sm"
+                className="bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white font-mono-tech"
               />
               <button
                 type="submit"
-                className="bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg px-4 py-2 text-sm"
+                className="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold rounded-xl px-4 py-2.5 text-sm transition"
               >
                 Lançar Gasto
               </button>
             </form>
 
-            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-              <div className="p-4 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
-                <span className="font-semibold text-sm text-slate-700">
-                  Histórico ({vehicleExpenses.length} registros)
+            <div className="bg-[#14181F] rounded-2xl border border-zinc-800 overflow-hidden">
+              <div className="p-4 border-b border-zinc-800 flex justify-between items-center">
+                <span className="font-bold text-xs uppercase tracking-wider text-zinc-400">
+                  Histórico ({vehicleExpenses.length})
                 </span>
-                <span className="text-sm font-bold text-slate-900">
+                <span className="font-mono-tech text-sm font-bold text-amber-400">
                   Total: R$ {totalSpent.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                 </span>
               </div>
               {vehicleExpenses.length === 0 ? (
-                <p className="p-8 text-center text-sm text-slate-500">
-                  Nenhum gasto lançado para este veículo.
+                <p className="p-8 text-center text-xs text-zinc-500">
+                  Nenhum gasto registrado para este veículo.
                 </p>
               ) : (
-                <div className="divide-y divide-slate-100">
+                <div className="divide-y divide-zinc-800/80">
                   {vehicleExpenses.map((exp) => (
-                    <div key={exp.id} className="p-4 flex items-center justify-between gap-4">
+                    <div key={exp.id} className="p-4 flex items-center justify-between gap-3">
                       <div>
-                        <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
+                        <span className="text-[11px] font-bold text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded">
                           {exp.category}
                         </span>
-                        <p className="font-medium text-slate-900 text-sm mt-1">{exp.description}</p>
-                        <span className="text-xs text-slate-400">
+                        <p className="font-semibold text-zinc-100 text-sm mt-1">
+                          {exp.description}
+                        </p>
+                        <span className="text-xs text-zinc-500 font-mono-tech">
                           {new Date(exp.date + 'T12:00:00').toLocaleDateString('pt-BR')} •{' '}
                           {exp.kmAtTime.toLocaleString('pt-BR')} km
                         </span>
                       </div>
                       <div className="flex items-center gap-3">
-                        <span className="font-bold text-slate-900 text-sm">
+                        <span className="font-mono-tech font-bold text-white text-sm">
                           R$ {exp.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                         </span>
                         <button
                           onClick={() => handleDeleteExpense(exp.id)}
-                          className="text-slate-400 hover:text-rose-600"
+                          className="text-zinc-600 hover:text-rose-400 p-1"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1355,11 +1471,13 @@ export default function App() {
           </section>
         )}
 
-        {/* ABA 4: COPILOTO */}
+        {/* ABA 4: COPILOTO MECÂNICO */}
         {activeTab === 'copilot' && (
-          <section className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="space-y-2">
-              <h3 className="text-sm font-bold text-slate-700">Perguntas Rápidas</h3>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                Consultas Rápidas
+              </h3>
               {[
                 'Luz amarela da injeção acendeu no painel',
                 'Chiado agudo ao pisar no freio',
@@ -1369,29 +1487,32 @@ export default function App() {
                 <button
                   key={idx}
                   onClick={() => handleAskCopilot(q)}
-                  className="w-full text-left text-xs bg-white hover:bg-emerald-50 border border-slate-200 p-3 rounded-xl transition text-slate-700 font-medium"
+                  className="w-full text-left text-xs bg-[#14181F] hover:border-amber-500/50 border border-zinc-800 p-3.5 rounded-2xl transition text-zinc-200 font-medium flex items-center justify-between gap-2"
                 >
-                  {q}
+                  <span>{q}</span>
+                  <ChevronRight className="w-4 h-4 text-zinc-600 shrink-0" />
                 </button>
               ))}
             </div>
 
-            <div className="md:col-span-2 bg-white rounded-2xl border border-slate-200 flex flex-col h-[420px]">
+            <div className="md:col-span-2 bg-[#14181F] rounded-3xl border border-zinc-800 flex flex-col h-[430px]">
               <div className="flex-1 p-4 overflow-y-auto space-y-3">
                 {chatMessages.map((m, i) => (
                   <div
                     key={i}
-                    className={`p-3 rounded-xl text-sm whitespace-pre-line max-w-[85%] ${
+                    className={`p-3.5 rounded-2xl text-sm whitespace-pre-line max-w-[88%] ${
                       m.role === 'user'
-                        ? 'bg-slate-900 text-white ml-auto'
-                        : 'bg-slate-100 text-slate-800'
+                        ? 'bg-amber-500 text-zinc-950 font-medium ml-auto'
+                        : 'bg-[#0B0D10] border border-zinc-800 text-zinc-200'
                     }`}
                   >
                     {m.text}
                   </div>
                 ))}
                 {isThinking && (
-                  <div className="text-xs text-slate-400 italic">Consultando servidor...</div>
+                  <div className="text-xs text-amber-400 font-mono-tech">
+                    Analisando telemetria...
+                  </div>
                 )}
               </div>
               <form
@@ -1399,17 +1520,17 @@ export default function App() {
                   e.preventDefault();
                   handleAskCopilot();
                 }}
-                className="p-3 border-t border-slate-200 flex gap-2"
+                className="p-3 border-t border-zinc-800 flex gap-2"
               >
                 <input
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
-                  placeholder="Descreva um sintoma ou dúvida mecânica..."
-                  className="flex-1 border border-slate-300 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500"
+                  placeholder="Descreva um sintoma ou dúvida..."
+                  className="flex-1 bg-[#0B0D10] border border-zinc-800 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-white outline-none focus:border-amber-500"
                 />
                 <button
                   type="submit"
-                  className="bg-emerald-600 text-white px-4 py-2 rounded-xl hover:bg-emerald-700"
+                  className="bg-amber-500 hover:bg-amber-400 text-zinc-950 px-4 py-2.5 rounded-xl font-bold transition"
                 >
                   <Send className="w-4 h-4" />
                 </button>
@@ -1418,147 +1539,178 @@ export default function App() {
           </section>
         )}
 
-        {/* ABA 5: DOSSIÊ */}
+        {/* ABA 5: DOSSIÊ / LAUDO REVENDA */}
         {activeTab === 'report' && (
-          <section className="bg-white rounded-2xl border border-slate-200 p-6 space-y-6">
-            <div className="flex justify-between items-start border-b pb-4">
+          <section className="bg-[#14181F] print-light rounded-3xl border border-zinc-800 p-6 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-4 border-b border-zinc-800 print-light pb-4">
               <div>
-                <h3 className="text-lg font-bold text-slate-900">
+                <h3 className="text-lg font-extrabold text-white print-light">
                   Dossiê de Manutenção & Saúde Veicular
                 </h3>
-                <p className="text-sm text-slate-500">
+                <p className="text-xs text-zinc-400 mt-0.5">
                   {currentVehicle.brandModel} • Placa {currentVehicle.plate} •{' '}
                   {currentVehicle.currentKm.toLocaleString('pt-BR')} km
                 </p>
               </div>
-              <div className="text-right">
-                <span className="text-xs text-slate-400 block">Previsão Anual Preventiva</span>
-                <span className="text-lg font-bold text-emerald-700 flex items-center gap-1 justify-end">
+              <div className="sm:text-right">
+                <span className="text-[11px] uppercase tracking-wider text-zinc-500 block">
+                  Projeção Anual Preventiva
+                </span>
+                <span className="font-mono-tech text-lg font-bold text-amber-400 inline-flex items-center gap-1">
                   <TrendingUp className="w-4 h-4" />
                   R$ {stats.annualForecast.toLocaleString('pt-BR')}/ano
                 </span>
               </div>
             </div>
 
-            <table className="w-full text-left text-sm border-collapse">
-              <thead>
-                <tr className="border-b text-slate-500 text-xs">
-                  <th className="py-2">Data</th>
-                  <th className="py-2">KM</th>
-                  <th className="py-2">Serviço / Despesa</th>
-                  <th className="py-2 text-right">Valor</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {vehicleExpenses.map((e) => (
-                  <tr key={e.id}>
-                    <td className="py-2">
-                      {new Date(e.date + 'T12:00:00').toLocaleDateString('pt-BR')}
-                    </td>
-                    <td className="py-2">{e.kmAtTime.toLocaleString('pt-BR')} km</td>
-                    <td className="py-2">{e.description}</td>
-                    <td className="py-2 text-right font-medium">
-                      R$ {e.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                    </td>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm border-collapse">
+                <thead>
+                  <tr className="border-b border-zinc-800 text-zinc-500 text-xs">
+                    <th className="py-2.5">Data</th>
+                    <th className="py-2.5">KM</th>
+                    <th className="py-2.5">Serviço / Despesa</th>
+                    <th className="py-2.5 text-right">Valor</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/80">
+                  {vehicleExpenses.map((e) => (
+                    <tr key={e.id}>
+                      <td className="py-2.5 font-mono-tech text-xs">
+                        {new Date(e.date + 'T12:00:00').toLocaleDateString('pt-BR')}
+                      </td>
+                      <td className="py-2.5 font-mono-tech text-xs">
+                        {e.kmAtTime.toLocaleString('pt-BR')} km
+                      </td>
+                      <td className="py-2.5">{e.description}</td>
+                      <td className="py-2.5 text-right font-mono-tech font-bold">
+                        R$ {e.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </section>
         )}
       </main>
 
-      {/* Modal Busca por Placa (DETRAN via /api/placa) */}
+      {/* Bottom Tab Bar Fixa (Experiência App Nativo no Celular) */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#14181F]/95 backdrop-blur-lg border-t border-zinc-800 px-2 pt-2 pb-safe no-print">
+        <div className="grid grid-cols-5 gap-1">
+          {navItems.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative flex flex-col items-center justify-center py-1.5 rounded-xl transition ${
+                  active ? 'text-amber-400' : 'text-zinc-500 active:text-zinc-300'
+                }`}
+              >
+                <Icon className={`w-5 h-5 ${active ? 'stroke-[2.4]' : 'stroke-[1.8]'}`} />
+                <span className="text-[10px] font-bold mt-1">{tab.label}</span>
+                {tab.badge > 0 && (
+                  <span className="absolute top-1 right-3 w-2 h-2 rounded-full bg-rose-500" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Modal Busca por Placa */}
       {showNewVehicle && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 z-50">
           <form
             onSubmit={handleCreateVehicle}
-            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+            className="bg-[#14181F] border border-zinc-800 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl"
           >
-            <h3 className="font-bold text-lg text-slate-900">Cadastrar Veículo pela Placa</h3>
+            <h3 className="font-extrabold text-lg text-white">Adicionar Veículo pela Placa</h3>
 
             <div>
-              <label className="text-xs font-medium text-slate-600">Placa do Veículo</label>
-              <div className="flex gap-2 mt-1">
+              <label className="text-xs font-semibold text-zinc-400">Placa Mercosul ou Antiga</label>
+              <div className="flex gap-2 mt-1.5">
                 <input
                   required
                   maxLength={8}
                   placeholder="ABC1D23"
                   value={plateInput}
                   onChange={(e) => setPlateInput(e.target.value.toUpperCase())}
-                  className="flex-1 border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono uppercase tracking-wider"
+                  className="flex-1 bg-[#0B0D10] border border-zinc-700 rounded-xl px-3.5 py-2.5 text-base font-mono-tech font-bold uppercase tracking-widest text-white outline-none focus:border-amber-500"
                 />
                 <button
                   type="button"
                   onClick={handleSearchPlate}
                   disabled={isSearchingPlate}
-                  className="bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 disabled:opacity-60"
+                  className="bg-amber-500 hover:bg-amber-400 text-zinc-950 px-4 py-2.5 rounded-xl text-sm font-bold flex items-center gap-1.5 disabled:opacity-60"
                 >
                   {isSearchingPlate ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <Search className="w-4 h-4" />
                   )}
-                  Consultar
+                  Buscar
                 </button>
               </div>
-              {plateError && <p className="text-xs text-rose-600 mt-1">{plateError}</p>}
+              {plateError && <p className="text-xs text-rose-400 mt-1.5">{plateError}</p>}
             </div>
 
             {plateLookupDone && (
-              <div className="space-y-3 pt-2 border-t border-slate-100">
-                <div className="flex items-center gap-1.5 text-xs">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  <span className="text-slate-600">
+              <div className="space-y-3 pt-3 border-t border-zinc-800">
+                <div className="flex items-center gap-1.5 text-xs text-emerald-400">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>
                     {plateSourceBadge === 'detran_api'
-                      ? 'Dados preenchidos via base veicular DETRAN.'
-                      : 'Placa validada. Complete os dados abaixo.'}
+                      ? 'Dados recuperados da base veicular.'
+                      : 'Placa validada. Confirme o modelo e KM.'}
                   </span>
                 </div>
 
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Marca / Modelo</label>
+                  <label className="text-xs font-semibold text-zinc-400">Marca / Modelo</label>
                   <input
                     required
                     placeholder="Ex: Renault Logan Expression 1.6"
                     value={newModel}
                     onChange={(e) => setNewModel(e.target.value)}
-                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-white mt-1"
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-xs font-medium text-slate-600">Ano</label>
+                    <label className="text-xs font-semibold text-zinc-400">Ano</label>
                     <input
                       value={newYear}
                       onChange={(e) => setNewYear(e.target.value)}
-                      className="w-full border rounded-lg px-3 py-2 text-sm"
+                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-white mt-1"
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-medium text-slate-600">Perfil do Motor</label>
+                    <label className="text-xs font-semibold text-zinc-400">Motorização</label>
                     <select
                       value={newEngineType}
                       onChange={(e) => setNewEngineType(e.target.value as EngineProfile)}
-                      className="w-full border rounded-lg px-3 py-2 text-sm"
+                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white mt-1"
                     >
                       <option value="aspirado">Aspirado (1.0 / 1.6)</option>
-                      <option value="turbo">Turbo (TSI / T200 / TGDI)</option>
-                      <option value="flex_antigo">Correia Dentada / Pré-2016</option>
+                      <option value="turbo">Turbo (TSI / T200)</option>
+                      <option value="flex_antigo">Correia / Pré-2016</option>
                     </select>
                   </div>
                 </div>
 
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Quilometragem Atual (km)</label>
+                  <label className="text-xs font-semibold text-zinc-400">KM Atual</label>
                   <input
                     required
                     type="number"
                     placeholder="Ex: 58000"
                     value={newKm}
                     onChange={(e) => setNewKm(e.target.value)}
-                    className="w-full border rounded-lg px-3 py-2 text-sm font-semibold"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3.5 py-2.5 text-base sm:text-sm font-mono-tech font-bold text-amber-400 mt-1"
                   />
                 </div>
               </div>
@@ -1568,16 +1720,16 @@ export default function App() {
               <button
                 type="button"
                 onClick={resetVehicleModal}
-                className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg"
+                className="px-4 py-2.5 text-sm text-zinc-400 hover:text-white rounded-xl"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={!plateLookupDone}
-                className="px-4 py-2 text-sm bg-emerald-600 text-white font-medium rounded-lg hover:bg-emerald-700 disabled:opacity-40"
+                className="px-5 py-2.5 text-sm bg-amber-500 text-zinc-950 font-bold rounded-xl hover:bg-amber-400 disabled:opacity-40"
               >
-                Gerar Plano do Manual
+                Criar Plano
               </button>
             </div>
           </form>
@@ -1586,96 +1738,96 @@ export default function App() {
 
       {/* Modal Editar / Excluir Veículo */}
       {showEditVehicle && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 z-50">
           <form
             onSubmit={handleSaveEditVehicle}
-            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+            className="bg-[#14181F] border border-zinc-800 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-lg text-slate-900">Editar Veículo</h3>
+              <h3 className="font-extrabold text-lg text-white">Configurar Veículo</h3>
               <button
                 type="button"
                 onClick={handleDeleteVehicle}
-                className="text-xs font-semibold text-rose-600 hover:bg-rose-50 px-2.5 py-1.5 rounded-lg flex items-center gap-1"
+                className="text-xs font-bold text-rose-400 bg-rose-500/10 border border-rose-500/20 px-3 py-1.5 rounded-xl flex items-center gap-1"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Excluir Veículo
+                Excluir
               </button>
             </div>
 
             <div className="space-y-3">
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Placa</label>
+                  <label className="text-xs font-semibold text-zinc-400">Placa</label>
                   <input
                     required
                     maxLength={8}
                     value={editPlate}
                     onChange={(e) => setEditPlate(e.target.value.toUpperCase())}
-                    className="w-full border rounded-lg px-3 py-2 text-sm font-mono uppercase"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm font-mono-tech uppercase text-white mt-1"
                   />
                 </div>
                 <div className="col-span-2">
-                  <label className="text-xs font-medium text-slate-600">Marca / Modelo</label>
+                  <label className="text-xs font-semibold text-zinc-400">Marca / Modelo</label>
                   <input
                     required
                     value={editModel}
                     onChange={(e) => setEditModel(e.target.value)}
-                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white mt-1"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Ano</label>
+                  <label className="text-xs font-semibold text-zinc-400">Ano</label>
                   <input
                     value={editYear}
                     onChange={(e) => setEditYear(e.target.value)}
-                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white mt-1"
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Combustível</label>
+                  <label className="text-xs font-semibold text-zinc-400">Combustível</label>
                   <input
                     value={editFuel}
                     onChange={(e) => setEditFuel(e.target.value)}
-                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white mt-1"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Perfil do Motor</label>
+                  <label className="text-xs font-semibold text-zinc-400">Motorização</label>
                   <select
                     value={editEngineType}
                     onChange={(e) => setEditEngineType(e.target.value as EngineProfile)}
-                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white mt-1"
                   >
                     <option value="aspirado">Aspirado (1.0 / 1.6)</option>
-                    <option value="turbo">Turbo (TSI / T200 / TGDI)</option>
-                    <option value="flex_antigo">Correia Dentada / Pré-2016</option>
+                    <option value="turbo">Turbo (TSI / T200)</option>
+                    <option value="flex_antigo">Correia / Pré-2016</option>
                   </select>
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Média Mensal (km)</label>
+                  <label className="text-xs font-semibold text-zinc-400">Média Mensal (km)</label>
                   <input
                     type="number"
                     value={editMonthlyAvgKm}
                     onChange={(e) => setEditMonthlyAvgKm(e.target.value)}
-                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm font-mono-tech text-white mt-1"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="text-xs font-medium text-slate-600">Hodômetro Atual (km)</label>
+                <label className="text-xs font-semibold text-zinc-400">Hodômetro Atual (km)</label>
                 <input
                   type="number"
                   value={editKm}
                   onChange={(e) => setEditKm(e.target.value)}
-                  className="w-full border rounded-lg px-3 py-2 text-sm font-semibold"
+                  className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm font-mono-tech font-bold text-amber-400 mt-1"
                 />
               </div>
             </div>
@@ -1684,15 +1836,15 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowEditVehicle(false)}
-                className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg"
+                className="px-4 py-2.5 text-sm text-zinc-400 hover:text-white rounded-xl"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-sm bg-emerald-600 text-white font-medium rounded-lg hover:bg-emerald-700"
+                className="px-5 py-2.5 text-sm bg-amber-500 text-zinc-950 font-bold rounded-xl hover:bg-amber-400"
               >
-                Salvar Alterações
+                Salvar
               </button>
             </div>
           </form>
