@@ -128,6 +128,23 @@ export default function App() {
   ]);
   const [isThinking, setIsThinking] = useState(false);
 
+  // Carregamento inicial do Postgres da Vercel
+  useEffect(() => {
+    fetch('/api/garage')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.vehicles?.length > 0) {
+          setVehicles(data.vehicles);
+          setSelectedVehicleId(data.vehicles[0].id);
+        }
+        if (Array.isArray(data?.expenses)) {
+          setExpenses(data.expenses);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Cache local como espelho rápido
   useEffect(() => {
     localStorage.setItem(STORAGE_VEHICLES, JSON.stringify(vehicles));
   }, [vehicles]);
@@ -229,6 +246,7 @@ export default function App() {
 
     setVehicles((prev) => [...prev, created]);
     setSelectedVehicleId(created.id);
+    syncGarage('CREATE_VEHICLE', { vehicle: created });
     resetVehicleModal();
   };
 
@@ -251,6 +269,7 @@ export default function App() {
     setVehicles((prev) =>
       prev.map((v) => (v.id === currentVehicle.id ? { ...v, currentKm: newVal } : v))
     );
+    syncGarage('UPDATE_KM', { vehicleId: currentVehicle.id, currentKm: newVal });
   };
 
   const handleMarkDone = (item: MaintenanceItem) => {
@@ -279,6 +298,13 @@ export default function App() {
       kmAtTime: currentVehicle.currentKm
     };
     setExpenses((prev) => [newExp, ...prev]);
+
+    syncGarage('MARK_DONE', {
+      itemId: item.id,
+      lastDoneKm: currentVehicle.currentKm,
+      lastDoneDate: today,
+      expense: newExp
+    });
   };
 
   const handleAddCustomItem = (e: React.FormEvent) => {
@@ -301,6 +327,7 @@ export default function App() {
           : v
       )
     );
+    syncGarage('ADD_ITEM', { vehicleId: currentVehicle.id, item: newItem });
     setShowNewItem(false);
     setItemName('');
   };
@@ -318,8 +345,14 @@ export default function App() {
       kmAtTime: currentVehicle.currentKm
     };
     setExpenses((prev) => [rec, ...prev]);
+    syncGarage('ADD_EXPENSE', { expense: rec });
     setExpDesc('');
     setExpAmount('');
+  };
+
+  const handleDeleteExpense = (expenseId: string) => {
+    setExpenses((prev) => prev.filter((item) => item.id !== expenseId));
+    syncGarage('DELETE_EXPENSE', { expenseId });
   };
 
   const sendWhatsAppSummary = () => {
@@ -726,9 +759,7 @@ export default function App() {
                           R$ {exp.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                         </span>
                         <button
-                          onClick={() =>
-                            setExpenses((prev) => prev.filter((item) => item.id !== exp.id))
-                          }
+                          onClick={() => handleDeleteExpense(exp.id)}
                           className="text-slate-400 hover:text-rose-600"
                         >
                           <Trash2 className="w-4 h-4" />
