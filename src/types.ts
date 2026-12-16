@@ -53,5 +53,9 @@ export interface Vehicle {
   engineType: EngineProfile;
   currentKm: number;
   monthlyAvgKm: number;
+  gasCityKmL: number;
+  ethCityKmL: number;
+  gasHwyKmL: number;
+  ethHwyKmL: number;
   maintenancePlan: MaintenanceItem[];
 }
