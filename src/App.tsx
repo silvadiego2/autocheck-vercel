@@ -34,6 +34,7 @@ import {
   EngineProfile
 } from './types';
 import { createPlanByProfile } from './data/defaultPlans';
+import { inferConsumptionByModel } from './data/consumptionPresets';
 
 const STORAGE_VEHICLES = 'autocheck_vehicles_v3';
 const STORAGE_EXPENSES = 'autocheck_expenses_v3';
@@ -42,7 +43,6 @@ const STORAGE_FUEL = 'autocheck_fuel_v3';
 function addMonthsToDateStr(baseDateStr: string, monthsToAdd: number): string {
   const [y, m, d] = baseDateStr.split('-').map(Number);
   const dt = new Date(y, m - 1 + monthsToAdd, d, 12, 0, 0);
-  // Evita salto de mês quando o dia original é 31
   if (dt.getDate() !== d) {
     dt.setDate(0);
   }
@@ -122,6 +122,10 @@ export default function App() {
         engineType: 'aspirado',
         currentKm: 1200,
         monthlyAvgKm: 1000,
+        gasCityKmL: 13.5,
+        ethCityKmL: 9.4,
+        gasHwyKmL: 14.9,
+        ethHwyKmL: 10.5,
         maintenancePlan: createPlanByProfile(0, 'aspirado')
       }
     ];
@@ -169,6 +173,10 @@ export default function App() {
   const [editEngineType, setEditEngineType] = useState<EngineProfile>('aspirado');
   const [editKm, setEditKm] = useState('');
   const [editMonthlyAvgKm, setEditMonthlyAvgKm] = useState('');
+  const [editGasCityKmL, setEditGasCityKmL] = useState('13.5');
+  const [editEthCityKmL, setEditEthCityKmL] = useState('9.4');
+  const [editGasHwyKmL, setEditGasHwyKmL] = useState('14.9');
+  const [editEthHwyKmL, setEditEthHwyKmL] = useState('10.5');
 
   // Novo Item Preventivo
   const [showNewItem, setShowNewItem] = useState(false);
@@ -178,13 +186,14 @@ export default function App() {
   const [itemMonths, setItemMonths] = useState('12');
   const [itemCost, setItemCost] = useState('250');
 
-  // Abastecimento & Comparador
+  // Abastecimento & Comparador Automático
   const [fuelType, setFuelType] = useState<FuelLog['fuelType']>('Gasolina Comum');
   const [fuelLiters, setFuelLiters] = useState('');
   const [fuelPrice, setFuelPrice] = useState('');
   const [fuelKm, setFuelKm] = useState('');
   const [fuelFullTank, setFuelFullTank] = useState(true);
 
+  const [compDriveMode, setCompDriveMode] = useState<'city' | 'mixed' | 'highway' | 'real'>('city');
   const [compGasPrice, setCompGasPrice] = useState('6.19');
   const [compEthPrice, setCompEthPrice] = useState('4.19');
   const [compGasKmL, setCompGasKmL] = useState('13.5');
@@ -304,7 +313,6 @@ export default function App() {
     [expenses, currentVehicle]
   );
 
-  // Lembretes de parcelas futuras (datas maiores que hoje)
   const upcomingInstallments = useMemo(() => {
     const todayStr = new Date().toISOString().split('T')[0];
     return vehicleExpenses
@@ -364,6 +372,52 @@ export default function App() {
       tcoPerKm
     };
   }, [vehicleFuelLogs, vehicleExpenses]);
+
+  // Automação: puxa médias do veículo ativo + últimos preços da bomba
+  useEffect(() => {
+    if (!currentVehicle) return;
+
+    const lastGasLog = vehicleFuelLogs.find((l) => l.fuelType.startsWith('Gasolina'));
+    const lastEthLog = vehicleFuelLogs.find((l) => l.fuelType === 'Etanol');
+    if (lastGasLog) setCompGasPrice(lastGasLog.pricePerLiter.toFixed(2));
+    if (lastEthLog) setCompEthPrice(lastEthLog.pricePerLiter.toFixed(2));
+
+    const gasLogsWithAvg = fuelMetrics.list.filter(
+      (l) => l.fuelType.startsWith('Gasolina') && l.kmPerLiter !== null
+    );
+    const ethLogsWithAvg = fuelMetrics.list.filter(
+      (l) => l.fuelType === 'Etanol' && l.kmPerLiter !== null
+    );
+
+    const realGasAvg =
+      gasLogsWithAvg.length > 0
+        ? gasLogsWithAvg.reduce((a, b) => a + (b.kmPerLiter || 0), 0) / gasLogsWithAvg.length
+        : null;
+    const realEthAvg =
+      ethLogsWithAvg.length > 0
+        ? ethLogsWithAvg.reduce((a, b) => a + (b.kmPerLiter || 0), 0) / ethLogsWithAvg.length
+        : null;
+
+    const preset = inferConsumptionByModel(currentVehicle.brandModel, currentVehicle.engineType);
+    const gCity = currentVehicle.gasCityKmL || preset.gasCityKmL;
+    const eCity = currentVehicle.ethCityKmL || preset.ethCityKmL;
+    const gHwy = currentVehicle.gasHwyKmL || preset.gasHwyKmL;
+    const eHwy = currentVehicle.ethHwyKmL || preset.ethHwyKmL;
+
+    if (compDriveMode === 'real' && (realGasAvg || realEthAvg)) {
+      setCompGasKmL((realGasAvg || gCity).toFixed(1));
+      setCompEthKmL((realEthAvg || eCity).toFixed(1));
+    } else if (compDriveMode === 'highway') {
+      setCompGasKmL(gHwy.toFixed(1));
+      setCompEthKmL(eHwy.toFixed(1));
+    } else if (compDriveMode === 'mixed') {
+      setCompGasKmL(((gCity + gHwy) / 2).toFixed(1));
+      setCompEthKmL(((eCity + eHwy) / 2).toFixed(1));
+    } else {
+      setCompGasKmL(gCity.toFixed(1));
+      setCompEthKmL(eCity.toFixed(1));
+    }
+  }, [currentVehicle, compDriveMode, vehicleFuelLogs, fuelMetrics]);
 
   const stats = useMemo(() => {
     if (!currentVehicle) return { ok: 0, warning: 0, overdue: 0, annualForecast: 0 };
@@ -432,6 +486,7 @@ export default function App() {
     e.preventDefault();
     if (!newModel.trim()) return;
     const kmNum = Number(newKm) || 0;
+    const preset = inferConsumptionByModel(newModel.trim(), newEngineType);
 
     const created: Vehicle = {
       id: crypto.randomUUID(),
@@ -444,6 +499,10 @@ export default function App() {
       engineType: newEngineType,
       currentKm: kmNum,
       monthlyAvgKm: 1000,
+      gasCityKmL: preset.gasCityKmL,
+      ethCityKmL: preset.ethCityKmL,
+      gasHwyKmL: preset.gasHwyKmL,
+      ethHwyKmL: preset.ethHwyKmL,
       maintenancePlan: createPlanByProfile(kmNum, newEngineType)
     };
 
@@ -469,6 +528,7 @@ export default function App() {
 
   const openEditVehicleModal = () => {
     if (!currentVehicle) return;
+    const preset = inferConsumptionByModel(currentVehicle.brandModel, currentVehicle.engineType);
     setEditPlate(currentVehicle.plate);
     setEditModel(currentVehicle.brandModel);
     setEditYear(currentVehicle.year);
@@ -476,6 +536,10 @@ export default function App() {
     setEditEngineType(currentVehicle.engineType);
     setEditKm(String(currentVehicle.currentKm));
     setEditMonthlyAvgKm(String(currentVehicle.monthlyAvgKm || 1000));
+    setEditGasCityKmL(String(currentVehicle.gasCityKmL || preset.gasCityKmL));
+    setEditEthCityKmL(String(currentVehicle.ethCityKmL || preset.ethCityKmL));
+    setEditGasHwyKmL(String(currentVehicle.gasHwyKmL || preset.gasHwyKmL));
+    setEditEthHwyKmL(String(currentVehicle.ethHwyKmL || preset.ethHwyKmL));
     setShowEditVehicle(true);
   };
 
@@ -491,7 +555,11 @@ export default function App() {
       fuel: editFuel.trim() || currentVehicle.fuel,
       engineType: editEngineType,
       currentKm: Math.max(0, Number(editKm) || 0),
-      monthlyAvgKm: Math.max(100, Number(editMonthlyAvgKm) || 1000)
+      monthlyAvgKm: Math.max(100, Number(editMonthlyAvgKm) || 1000),
+      gasCityKmL: Math.max(1, Number(editGasCityKmL) || 13.5),
+      ethCityKmL: Math.max(1, Number(editEthCityKmL) || 9.4),
+      gasHwyKmL: Math.max(1, Number(editGasHwyKmL) || 14.9),
+      ethHwyKmL: Math.max(1, Number(editEthHwyKmL) || 10.5)
     };
 
     setVehicles((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
@@ -641,7 +709,6 @@ export default function App() {
     const generatedRecords: ExpenseRecord[] = [];
 
     for (let i = 0; i < parcelas; i++) {
-      // Ajusta eventual diferença de centavos na última parcela
       const isLast = i === parcelas - 1;
       const amountForThis = isLast
         ? Number((totalValue - installmentAmount * (parcelas - 1)).toFixed(2))
@@ -1259,10 +1326,10 @@ export default function App() {
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
                       <h3 className="font-bold text-white text-sm">
-                        Etanol vs. Gasolina (Custo Real por KM)
+                        Etanol vs. Gasolina — {currentVehicle.brandModel}
                       </h3>
                       <p className="text-xs text-zinc-500">
-                        Comparação pelo rendimento do seu motor, sem regra fixa de 70%.
+                        Médias puxadas automaticamente da ficha do veículo e últimos abastecimentos.
                       </p>
                     </div>
                     <span
@@ -1277,6 +1344,29 @@ export default function App() {
                         : `GASOLINA R$ ${gasCostKm.toFixed(2)}/km`}{' '}
                       ({parity.toFixed(0)}%)
                     </span>
+                  </div>
+
+                  {/* Seletor de Ciclo */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { id: 'city', label: 'Urbano (INMETRO)' },
+                      { id: 'mixed', label: 'Misto 50/50' },
+                      { id: 'highway', label: 'Estrada' },
+                      { id: 'real', label: 'Média Real Bomba' }
+                    ].map((mode) => (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => setCompDriveMode(mode.id as any)}
+                        className={`text-[11px] font-bold px-2.5 py-1.5 rounded-lg transition ${
+                          compDriveMode === mode.id
+                            ? 'bg-amber-500 text-zinc-950'
+                            : 'bg-[#0B0D10] text-zinc-400 hover:text-zinc-200 border border-zinc-800'
+                        }`}
+                      >
+                        {mode.label}
+                      </button>
+                    ))}
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
@@ -1476,7 +1566,6 @@ export default function App() {
 
             return (
               <section className="space-y-5">
-                {/* Card de Lembrete de Parcelas a Vencer (aparece sempre que houver parcelas agendadas) */}
                 {upcomingInstallments.length > 0 && (
                   <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1537,7 +1626,6 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Resumo por Categoria */}
                 <div className="bg-[#14181F] border border-zinc-800 rounded-2xl p-4 space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
@@ -1586,7 +1674,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Formulário de Lançamento com Parcelamento */}
                 <form
                   onSubmit={handleAddExpense}
                   className="bg-[#14181F] p-4 rounded-2xl border border-zinc-800 grid grid-cols-2 sm:grid-cols-6 gap-3 items-end"
@@ -1675,7 +1762,6 @@ export default function App() {
                   </div>
                 </form>
 
-                {/* Filtros + Listagem */}
                 <div className="bg-[#14181F] rounded-2xl border border-zinc-800 overflow-hidden">
                   <div className="p-3.5 border-b border-zinc-800 flex flex-wrap items-center gap-1.5">
                     {[
@@ -2017,12 +2103,12 @@ export default function App() {
         </div>
       )}
 
-      {/* Modal Editar / Excluir Veículo */}
+      {/* Modal Editar / Excluir Veículo + Médias INMETRO */}
       {showEditVehicle && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 z-50">
           <form
             onSubmit={handleSaveEditVehicle}
-            className="bg-[#14181F] border border-zinc-800 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl"
+            className="bg-[#14181F] border border-zinc-800 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-extrabold text-lg text-white">Configurar Veículo</h3>
@@ -2045,7 +2131,7 @@ export default function App() {
                     maxLength={8}
                     value={editPlate}
                     onChange={(e) => setEditPlate(e.target.value.toUpperCase())}
-                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm font-mono-tech uppercase text-white mt-1"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-sm font-mono-tech uppercase text-white mt-1"
                   />
                 </div>
                 <div className="col-span-2">
@@ -2054,7 +2140,7 @@ export default function App() {
                     required
                     value={editModel}
                     onChange={(e) => setEditModel(e.target.value)}
-                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white mt-1"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-sm text-white mt-1"
                   />
                 </div>
               </div>
@@ -2065,7 +2151,7 @@ export default function App() {
                   <input
                     value={editYear}
                     onChange={(e) => setEditYear(e.target.value)}
-                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white mt-1"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-sm text-white mt-1"
                   />
                 </div>
                 <div>
@@ -2073,7 +2159,7 @@ export default function App() {
                   <input
                     value={editFuel}
                     onChange={(e) => setEditFuel(e.target.value)}
-                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white mt-1"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-sm text-white mt-1"
                   />
                 </div>
               </div>
@@ -2084,7 +2170,7 @@ export default function App() {
                   <select
                     value={editEngineType}
                     onChange={(e) => setEditEngineType(e.target.value as EngineProfile)}
-                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white mt-1"
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-sm text-white mt-1"
                   >
                     <option value="aspirado">Aspirado (1.0 / 1.6)</option>
                     <option value="turbo">Turbo (TSI / T200)</option>
@@ -2092,24 +2178,63 @@ export default function App() {
                   </select>
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-zinc-400">Média Mensal (km)</label>
+                  <label className="text-xs font-semibold text-zinc-400">Hodômetro (km)</label>
                   <input
                     type="number"
-                    value={editMonthlyAvgKm}
-                    onChange={(e) => setEditMonthlyAvgKm(e.target.value)}
-                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm font-mono-tech text-white mt-1"
+                    value={editKm}
+                    onChange={(e) => setEditKm(e.target.value)}
+                    className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-sm font-mono-tech font-bold text-amber-400 mt-1"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="text-xs font-semibold text-zinc-400">Hodômetro Atual (km)</label>
-                <input
-                  type="number"
-                  value={editKm}
-                  onChange={(e) => setEditKm(e.target.value)}
-                  className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2.5 text-base sm:text-sm font-mono-tech font-bold text-amber-400 mt-1"
-                />
+              {/* Médias de Referência INMETRO / Ficha Técnica */}
+              <div className="pt-2 border-t border-zinc-800">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 block mb-2">
+                  Consumo de Referência (km/L)
+                </span>
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="text-zinc-500 block">Gasolina Cidade</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={editGasCityKmL}
+                      onChange={(e) => setEditGasCityKmL(e.target.value)}
+                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2 font-mono-tech text-white mt-1"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-zinc-500 block">Etanol Cidade</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={editEthCityKmL}
+                      onChange={(e) => setEditEthCityKmL(e.target.value)}
+                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2 font-mono-tech text-white mt-1"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-zinc-500 block">Gasolina Estrada</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={editGasHwyKmL}
+                      onChange={(e) => setEditGasHwyKmL(e.target.value)}
+                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2 font-mono-tech text-white mt-1"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-zinc-500 block">Etanol Estrada</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={editEthHwyKmL}
+                      onChange={(e) => setEditEthHwyKmL(e.target.value)}
+                      className="w-full bg-[#0B0D10] border border-zinc-800 rounded-xl px-3 py-2 font-mono-tech text-white mt-1"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
 
