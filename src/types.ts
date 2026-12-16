@@ -1,6 +1,13 @@
 export type MaintenanceStatus = 'ok' | 'warning' | 'overdue';
 export type EngineProfile = 'aspirado' | 'turbo' | 'flex_antigo';
 
+export type ExpenseCategory =
+  | 'Revisão/Oficina'
+  | 'IPVA/Licenciamento'
+  | 'Seguro/Multas'
+  | 'Estética/Cuidados'
+  | 'Acessórios/Outros';
+
 export interface MaintenanceItem {
   id: string;
   name: string;
@@ -17,7 +24,7 @@ export interface ExpenseRecord {
   id: string;
   vehicleId: string;
   date: string;
-  category: 'Revisão/Oficina' | 'Combustível' | 'IPVA/Licenciamento' | 'Estética/Cuidados' | 'Seguro/Outros';
+  category: ExpenseCategory;
   description: string;
   amount: number;
   kmAtTime: number;
