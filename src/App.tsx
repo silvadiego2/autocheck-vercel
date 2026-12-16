@@ -15,7 +15,9 @@ import {
   TrendingUp,
   Search,
   Loader2,
-  CheckCircle2
+  CheckCircle2,
+  Lock,
+  LogOut
 } from 'lucide-react';
 import { Vehicle, MaintenanceItem, ExpenseRecord, MaintenanceStatus, EngineProfile } from './types';
 import { createPlanByProfile } from './data/defaultPlans';
@@ -63,6 +65,13 @@ async function syncGarage(action: string, payload: unknown) {
 }
 
 export default function App() {
+  // Estado de Autenticação
+  const [authStatus, setAuthStatus] = useState<'checking' | 'locked' | 'unlocked'>('checking');
+  const [passwordRequired, setPasswordRequired] = useState(false);
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+
   const [vehicles, setVehicles] = useState<Vehicle[]>(() => {
     const saved = localStorage.getItem(STORAGE_VEHICLES);
     if (saved) return JSON.parse(saved);
@@ -128,10 +137,31 @@ export default function App() {
   ]);
   const [isThinking, setIsThinking] = useState(false);
 
-  // Carregamento inicial do Postgres da Vercel
+  // Verifica sessão ao abrir o app
   useEffect(() => {
+    fetch('/api/auth')
+      .then((r) => (r.ok ? r.json() : { authenticated: true, passwordRequired: false }))
+      .then((data) => {
+        setPasswordRequired(Boolean(data.passwordRequired));
+        setAuthStatus(data.authenticated ? 'unlocked' : 'locked');
+      })
+      .catch(() => {
+        setAuthStatus('unlocked');
+      });
+  }, []);
+
+  // Carregamento inicial do Postgres da Vercel apenas após desbloquear
+  useEffect(() => {
+    if (authStatus !== 'unlocked') return;
+
     fetch('/api/garage')
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        if (r.status === 401) {
+          setAuthStatus('locked');
+          return null;
+        }
+        return r.ok ? r.json() : null;
+      })
       .then((data) => {
         if (data?.vehicles?.length > 0) {
           setVehicles(data.vehicles);
@@ -142,7 +172,7 @@ export default function App() {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [authStatus]);
 
   // Cache local como espelho rápido
   useEffect(() => {
@@ -152,6 +182,39 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_EXPENSES, JSON.stringify(expenses));
   }, [expenses]);
+
+  const handleUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loginPassword.trim()) return;
+
+    setIsLoggingIn(true);
+    setLoginError('');
+
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: loginPassword })
+      });
+
+      if (res.ok) {
+        setLoginPassword('');
+        setAuthStatus('unlocked');
+      } else {
+        const data = await res.json();
+        setLoginError(data.error || 'Senha incorreta.');
+      }
+    } catch {
+      setLoginError('Erro ao conectar com o servidor.');
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch('/api/auth', { method: 'DELETE' });
+    setAuthStatus('locked');
+  };
 
   const currentVehicle = useMemo(
     () => vehicles.find((v) => v.id === selectedVehicleId) || vehicles[0],
@@ -201,6 +264,10 @@ export default function App() {
 
     try {
       const res = await fetch(`/api/placa?plate=${encodeURIComponent(clean)}`);
+      if (res.status === 401) {
+        setAuthStatus('locked');
+        return;
+      }
       const data = await res.json();
 
       if (!res.ok) {
@@ -400,6 +467,10 @@ export default function App() {
           }
         })
       });
+      if (res.status === 401) {
+        setAuthStatus('locked');
+        return;
+      }
       const data = await res.json();
       setChatMessages((prev) => [
         ...prev,
@@ -414,6 +485,58 @@ export default function App() {
       setIsThinking(false);
     }
   };
+
+  // Tela de carregamento inicial da sessão
+  if (authStatus === 'checking') {
+    return (
+      <div className="min-h-screen bg-slate-900 flex items-center justify-center text-white">
+        <Loader2 className="w-7 h-7 animate-spin text-emerald-400" />
+      </div>
+    );
+  }
+
+  // Tela de Bloqueio por Senha (APP_PASSWORD)
+  if (authStatus === 'locked') {
+    return (
+      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
+        <form
+          onSubmit={handleUnlock}
+          className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-5 shadow-2xl"
+        >
+          <div className="flex flex-col items-center text-center space-y-2">
+            <div className="bg-emerald-100 text-emerald-700 p-3 rounded-2xl">
+              <Lock className="w-7 h-7" />
+            </div>
+            <h1 className="text-xl font-bold text-slate-900">AutoCheck Protegido</h1>
+            <p className="text-xs text-slate-500">
+              Digite a senha de acesso configurada na Vercel para visualizar seus veículos.
+            </p>
+          </div>
+
+          <div>
+            <input
+              type="password"
+              required
+              autoFocus
+              placeholder="Senha de acesso"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              className="w-full border border-slate-300 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+            />
+            {loginError && <p className="text-xs text-rose-600 mt-2 font-medium">{loginError}</p>}
+          </div>
+
+          <button
+            type="submit"
+            disabled={isLoggingIn}
+            className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-3 rounded-xl text-sm flex items-center justify-center gap-2 transition disabled:opacity-60"
+          >
+            {isLoggingIn ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Desbloquear Garagem'}
+          </button>
+        </form>
+      </div>
+    );
+  }
 
   if (!currentVehicle) return null;
   const totalSpent = vehicleExpenses.reduce((acc, item) => acc + item.amount, 0);
@@ -452,6 +575,15 @@ export default function App() {
               <Search className="w-4 h-4" />
               <span>Buscar Placa</span>
             </button>
+            {passwordRequired && (
+              <button
+                onClick={handleLogout}
+                title="Bloquear acesso"
+                className="bg-slate-800 hover:bg-slate-700 text-slate-300 p-2 rounded-lg transition"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
       </header>
