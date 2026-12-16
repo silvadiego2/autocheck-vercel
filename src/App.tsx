@@ -1,0 +1,965 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Car,
+  Wrench,
+  Plus,
+  Receipt,
+  Bot,
+  MessageCircle,
+  Printer,
+  Gauge,
+  Trash2,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  TrendingUp,
+  Search,
+  Loader2,
+  CheckCircle2
+} from 'lucide-react';
+import { Vehicle, MaintenanceItem, ExpenseRecord, MaintenanceStatus, EngineProfile } from './types';
+import { createPlanByProfile } from './data/defaultPlans';
+
+const STORAGE_VEHICLES = 'autocheck_vehicles_v2';
+const STORAGE_EXPENSES = 'autocheck_expenses_v2';
+
+function evaluateItem(item: MaintenanceItem, currentKm: number) {
+  const nextKm = item.lastDoneKm + item.intervalKm;
+  const kmRemaining = nextKm - currentKm;
+
+  const lastDate = new Date(item.lastDoneDate + 'T12:00:00');
+  const nextDate = new Date(lastDate);
+  nextDate.setMonth(nextDate.getMonth() + item.intervalMonths);
+
+  const today = new Date();
+  const daysRemaining = Math.ceil((nextDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+
+  let status: MaintenanceStatus = 'ok';
+  if (kmRemaining <= 0 || daysRemaining <= 0) {
+    status = 'overdue';
+  } else if (kmRemaining <= 1000 || daysRemaining <= 30) {
+    status = 'warning';
+  }
+
+  return {
+    nextKm,
+    kmRemaining,
+    nextDateFormatted: nextDate.toLocaleDateString('pt-BR'),
+    daysRemaining,
+    status
+  };
+}
+
+export default function App() {
+  const [vehicles, setVehicles] = useState<Vehicle[]>(() => {
+    const saved = localStorage.getItem(STORAGE_VEHICLES);
+    if (saved) return JSON.parse(saved);
+    return [
+      {
+        id: 'veh-default',
+        plate: 'ABC1D23',
+        brandModel: 'Citroën Basalt Dark 1.0 MT',
+        year: '2026/2027',
+        fuel: 'Flex',
+        engineType: 'aspirado',
+        currentKm: 1200,
+        monthlyAvgKm: 1000,
+        maintenancePlan: createPlanByProfile(0, 'aspirado')
+      }
+    ];
+  });
+
+  const [expenses, setExpenses] = useState<ExpenseRecord[]>(() => {
+    const saved = localStorage.getItem(STORAGE_EXPENSES);
+    return saved ? JSON.parse(saved) : [];
+  });
+
+  const [selectedVehicleId, setSelectedVehicleId] = useState<string>(() => vehicles[0]?.id || '');
+  const [activeTab, setActiveTab] = useState<'plan' | 'expenses' | 'copilot' | 'report'>('plan');
+
+  // Modal de Cadastro com Busca por Placa (/api/placa)
+  const [showNewVehicle, setShowNewVehicle] = useState(false);
+  const [plateInput, setPlateInput] = useState('');
+  const [isSearchingPlate, setIsSearchingPlate] = useState(false);
+  const [plateLookupDone, setPlateLookupDone] = useState(false);
+  const [plateSourceBadge, setPlateSourceBadge] = useState<'detran_api' | 'fallback_manual' | null>(null);
+  const [plateError, setPlateError] = useState('');
+
+  const [newModel, setNewModel] = useState('');
+  const [newYear, setNewYear] = useState('2026');
+  const [newFuel, setNewFuel] = useState('Flex');
+  const [newColor, setNewColor] = useState('');
+  const [newCityState, setNewCityState] = useState('');
+  const [newEngineType, setNewEngineType] = useState<EngineProfile>('aspirado');
+  const [newKm, setNewKm] = useState('');
+
+  // Novo Item Preventivo
+  const [showNewItem, setShowNewItem] = useState(false);
+  const [itemName, setItemName] = useState('');
+  const [itemCategory, setItemCategory] = useState<MaintenanceItem['category']>('Motor');
+  const [itemKm, setItemKm] = useState('10000');
+  const [itemMonths, setItemMonths] = useState('12');
+  const [itemCost, setItemCost] = useState('250');
+
+  // Gastos
+  const [expDesc, setExpDesc] = useState('');
+  const [expCategory, setExpCategory] = useState<ExpenseRecord['category']>('Revisão/Oficina');
+  const [expAmount, setExpAmount] = useState('');
+
+  // Copiloto IA (/api/copilot)
+  const [chatInput, setChatInput] = useState('');
+  const [chatMessages, setChatMessages] = useState<{ role: 'user' | 'bot'; text: string }[]>([
+    {
+      role: 'bot',
+      text: 'Olá! Sou seu Copiloto Mecânico conectado ao servidor. Pergunte sobre luzes do painel, barulhos ou prazos do seu veículo.'
+    }
+  ]);
+  const [isThinking, setIsThinking] = useState(false);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_VEHICLES, JSON.stringify(vehicles));
+  }, [vehicles]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_EXPENSES, JSON.stringify(expenses));
+  }, [expenses]);
+
+  const currentVehicle = useMemo(
+    () => vehicles.find((v) => v.id === selectedVehicleId) || vehicles[0],
+    [vehicles, selectedVehicleId]
+  );
+
+  const vehicleExpenses = useMemo(
+    () =>
+      expenses
+        .filter((e) => e.vehicleId === currentVehicle?.id)
+        .sort((a, b) => b.date.localeCompare(a.date)),
+    [expenses, currentVehicle]
+  );
+
+  const stats = useMemo(() => {
+    if (!currentVehicle) return { ok: 0, warning: 0, overdue: 0, annualForecast: 0 };
+    let ok = 0,
+      warning = 0,
+      overdue = 0,
+      annualForecast = 0;
+
+    currentVehicle.maintenancePlan.forEach((item) => {
+      const ev = evaluateItem(item, currentVehicle.currentKm);
+      if (ev.status === 'ok') ok++;
+      if (ev.status === 'warning') warning++;
+      if (ev.status === 'overdue') overdue++;
+
+      const cyclesPerYear = Math.max(
+        12 / item.intervalMonths,
+        (currentVehicle.monthlyAvgKm * 12) / item.intervalKm
+      );
+      annualForecast += item.estimatedCost * cyclesPerYear;
+    });
+
+    return { ok, warning, overdue, annualForecast: Math.round(annualForecast) };
+  }, [currentVehicle]);
+
+  const handleSearchPlate = async () => {
+    const clean = plateInput.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    if (clean.length < 7) {
+      setPlateError('Digite os 7 caracteres da placa (ex: ABC1D23).');
+      return;
+    }
+
+    setIsSearchingPlate(true);
+    setPlateError('');
+
+    try {
+      const res = await fetch(`/api/placa?plate=${encodeURIComponent(clean)}`);
+      const data = await res.json();
+
+      if (!res.ok) {
+        setPlateError(data.error || 'Não foi possível validar a placa.');
+        setIsSearchingPlate(false);
+        return;
+      }
+
+      setPlateLookupDone(true);
+      setPlateSourceBadge(data.source);
+      if (data.brandModel) setNewModel(data.brandModel);
+      if (data.year) setNewYear(data.year);
+      if (data.fuel) setNewFuel(data.fuel);
+      if (data.color) setNewColor(data.color);
+      if (data.cityState) setNewCityState(data.cityState);
+      if (data.engineType) setNewEngineType(data.engineType);
+    } catch {
+      setPlateLookupDone(true);
+      setPlateSourceBadge('fallback_manual');
+    } finally {
+      setIsSearchingPlate(false);
+    }
+  };
+
+  const handleCreateVehicle = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newModel.trim()) return;
+    const kmNum = Number(newKm) || 0;
+
+    const created: Vehicle = {
+      id: crypto.randomUUID(),
+      plate: plateInput.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || 'SEM-PLACA',
+      brandModel: newModel.trim(),
+      year: newYear,
+      fuel: newFuel,
+      color: newColor,
+      cityState: newCityState,
+      engineType: newEngineType,
+      currentKm: kmNum,
+      monthlyAvgKm: 1000,
+      maintenancePlan: createPlanByProfile(kmNum, newEngineType)
+    };
+
+    setVehicles((prev) => [...prev, created]);
+    setSelectedVehicleId(created.id);
+    resetVehicleModal();
+  };
+
+  const resetVehicleModal = () => {
+    setShowNewVehicle(false);
+    setPlateInput('');
+    setPlateLookupDone(false);
+    setPlateSourceBadge(null);
+    setPlateError('');
+    setNewModel('');
+    setNewYear('2026');
+    setNewFuel('Flex');
+    setNewColor('');
+    setNewCityState('');
+    setNewKm('');
+  };
+
+  const handleUpdateKm = (newVal: number) => {
+    if (!currentVehicle || isNaN(newVal) || newVal < 0) return;
+    setVehicles((prev) =>
+      prev.map((v) => (v.id === currentVehicle.id ? { ...v, currentKm: newVal } : v))
+    );
+  };
+
+  const handleMarkDone = (item: MaintenanceItem) => {
+    if (!currentVehicle) return;
+    const today = new Date().toISOString().split('T')[0];
+
+    setVehicles((prev) =>
+      prev.map((v) => {
+        if (v.id !== currentVehicle.id) return v;
+        return {
+          ...v,
+          maintenancePlan: v.maintenancePlan.map((m) =>
+            m.id === item.id ? { ...m, lastDoneKm: v.currentKm, lastDoneDate: today } : m
+          )
+        };
+      })
+    );
+
+    const newExp: ExpenseRecord = {
+      id: crypto.randomUUID(),
+      vehicleId: currentVehicle.id,
+      date: today,
+      category: item.category === 'Documentação' ? 'IPVA/Licenciamento' : 'Revisão/Oficina',
+      description: `Manutenção: ${item.name}`,
+      amount: item.estimatedCost,
+      kmAtTime: currentVehicle.currentKm
+    };
+    setExpenses((prev) => [newExp, ...prev]);
+  };
+
+  const handleAddCustomItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentVehicle || !itemName.trim()) return;
+    const newItem: MaintenanceItem = {
+      id: crypto.randomUUID(),
+      name: itemName,
+      category: itemCategory,
+      intervalKm: Number(itemKm) || 10000,
+      intervalMonths: Number(itemMonths) || 12,
+      lastDoneKm: currentVehicle.currentKm,
+      lastDoneDate: new Date().toISOString().split('T')[0],
+      estimatedCost: Number(itemCost) || 0
+    };
+    setVehicles((prev) =>
+      prev.map((v) =>
+        v.id === currentVehicle.id
+          ? { ...v, maintenancePlan: [newItem, ...v.maintenancePlan] }
+          : v
+      )
+    );
+    setShowNewItem(false);
+    setItemName('');
+  };
+
+  const handleAddExpense = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentVehicle || !expDesc.trim() || !expAmount) return;
+    const rec: ExpenseRecord = {
+      id: crypto.randomUUID(),
+      vehicleId: currentVehicle.id,
+      date: new Date().toISOString().split('T')[0],
+      category: expCategory,
+      description: expDesc,
+      amount: Number(expAmount),
+      kmAtTime: currentVehicle.currentKm
+    };
+    setExpenses((prev) => [rec, ...prev]);
+    setExpDesc('');
+    setExpAmount('');
+  };
+
+  const sendWhatsAppSummary = () => {
+    if (!currentVehicle) return;
+    const alerts = currentVehicle.maintenancePlan
+      .map((item) => ({ item, ev: evaluateItem(item, currentVehicle.currentKm) }))
+      .filter(({ ev }) => ev.status !== 'ok');
+
+    let msg = `*AutoCheck — Plano Preventivo*\n`;
+    msg += `Veículo: *${currentVehicle.brandModel}* (${currentVehicle.plate})\n`;
+    msg += `Hodômetro atual: ${currentVehicle.currentKm.toLocaleString('pt-BR')} km\n\n`;
+
+    if (alerts.length === 0) {
+      msg += `Tudo em dia conforme o plano do manual!`;
+    } else {
+      msg += `*Itens próximos ou vencidos:*\n`;
+      alerts.forEach(({ item, ev }) => {
+        const tag = ev.status === 'overdue' ? '[ATRASADO]' : '[PRÓXIMO]';
+        msg += `${tag} ${item.name} — Vence em ${ev.nextKm.toLocaleString('pt-BR')} km ou ${ev.nextDateFormatted}\n`;
+      });
+    }
+
+    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
+  };
+
+  const handleAskCopilot = async (preset?: string) => {
+    const question = (preset || chatInput).trim();
+    if (!question || !currentVehicle) return;
+
+    setChatMessages((prev) => [...prev, { role: 'user', text: question }]);
+    setChatInput('');
+    setIsThinking(true);
+
+    try {
+      const res = await fetch('/api/copilot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question,
+          vehicle: {
+            brandModel: currentVehicle.brandModel,
+            year: currentVehicle.year,
+            fuel: currentVehicle.fuel,
+            currentKm: currentVehicle.currentKm
+          }
+        })
+      });
+      const data = await res.json();
+      setChatMessages((prev) => [
+        ...prev,
+        { role: 'bot', text: data.reply || 'Não consegui analisar agora.' }
+      ]);
+    } catch {
+      setChatMessages((prev) => [
+        ...prev,
+        { role: 'bot', text: 'Erro de comunicação com o servidor Vercel.' }
+      ]);
+    } finally {
+      setIsThinking(false);
+    }
+  };
+
+  if (!currentVehicle) return null;
+  const totalSpent = vehicleExpenses.reduce((acc, item) => acc + item.amount, 0);
+
+  return (
+    <div className="min-h-screen pb-16">
+      {/* Header */}
+      <header className="bg-slate-900 text-white border-b border-slate-800 no-print">
+        <div className="max-w-5xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <div className="bg-emerald-500 p-2 rounded-xl text-slate-950">
+              <Car className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="font-bold text-lg tracking-tight leading-none">AutoCheck</h1>
+              <span className="text-xs text-slate-400">Consulta DETRAN & Plano Preventivo</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <select
+              value={currentVehicle.id}
+              onChange={(e) => setSelectedVehicleId(e.target.value)}
+              className="bg-slate-800 border border-slate-700 text-sm rounded-lg px-3 py-2 text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              {vehicles.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.brandModel} ({v.plate})
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={() => setShowNewVehicle(true)}
+              className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5"
+            >
+              <Search className="w-4 h-4" />
+              <span>Buscar Placa</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-5xl mx-auto px-4 pt-6 space-y-6">
+        {/* Card do Veículo */}
+        <section className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2.5 py-0.5 text-xs font-mono font-bold bg-slate-100 border border-slate-300 rounded text-slate-800">
+                {currentVehicle.plate}
+              </span>
+              <span className="text-xs text-slate-500">
+                {currentVehicle.year} • {currentVehicle.fuel}
+                {currentVehicle.cityState ? ` • ${currentVehicle.cityState}` : ''}
+              </span>
+            </div>
+            <h2 className="text-xl font-bold text-slate-900">{currentVehicle.brandModel}</h2>
+
+            <div className="pt-2 flex items-center gap-2 no-print">
+              <Gauge className="w-4 h-4 text-emerald-600" />
+              <label className="text-xs font-medium text-slate-600">Hodômetro atual (km):</label>
+              <input
+                type="number"
+                value={currentVehicle.currentKm}
+                onChange={(e) => handleUpdateKm(Number(e.target.value))}
+                className="w-32 border border-slate-300 rounded-lg px-2.5 py-1 text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-emerald-500 outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3 text-center">
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5">
+              <div className="text-2xl font-bold text-emerald-700">{stats.ok}</div>
+              <div className="text-xs font-medium text-emerald-800">Em dia</div>
+            </div>
+            <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5">
+              <div className="text-2xl font-bold text-amber-700">{stats.warning}</div>
+              <div className="text-xs font-medium text-amber-800">Próximos</div>
+            </div>
+            <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5">
+              <div className="text-2xl font-bold text-rose-700">{stats.overdue}</div>
+              <div className="text-xs font-medium text-rose-800">Atrasados</div>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2 no-print">
+            <button
+              onClick={sendWhatsAppSummary}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 transition"
+            >
+              <MessageCircle className="w-4 h-4" />
+              Enviar Alerta WhatsApp
+            </button>
+            <button
+              onClick={() => {
+                setActiveTab('report');
+                setTimeout(() => window.print(), 200);
+              }}
+              className="bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-medium px-4 py-2 rounded-xl flex items-center justify-center gap-2 transition"
+            >
+              <Printer className="w-4 h-4" />
+              Laudo PDF Revenda
+            </button>
+          </div>
+        </section>
+
+        {/* Navegação */}
+        <nav className="flex gap-2 border-b border-slate-200 overflow-x-auto no-print">
+          {[
+            { id: 'plan', label: 'Plano do Manual', icon: Wrench },
+            { id: 'expenses', label: 'Gastos & Histórico', icon: Receipt },
+            { id: 'copilot', label: 'Copiloto Mecânico', icon: Bot },
+            { id: 'report', label: 'Dossiê / Previsão', icon: ShieldCheck }
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id as any)}
+                className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 whitespace-nowrap transition ${
+                  active
+                    ? 'border-emerald-600 text-emerald-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* ABA 1: PLANO DO MANUAL */}
+        {activeTab === 'plan' && (
+          <section className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-slate-800">
+                Cronograma Preventivo ({currentVehicle.engineType.toUpperCase()})
+              </h3>
+              <button
+                onClick={() => setShowNewItem(!showNewItem)}
+                className="text-sm bg-slate-900 text-white px-3 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-1.5"
+              >
+                <Plus className="w-4 h-4" />
+                Novo Item
+              </button>
+            </div>
+
+            {showNewItem && (
+              <form
+                onSubmit={handleAddCustomItem}
+                className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-5 gap-3"
+              >
+                <input
+                  required
+                  placeholder="Ex: Fluido Câmbio"
+                  value={itemName}
+                  onChange={(e) => setItemName(e.target.value)}
+                  className="sm:col-span-2 border rounded-lg px-3 py-2 text-sm"
+                />
+                <select
+                  value={itemCategory}
+                  onChange={(e) => setItemCategory(e.target.value as any)}
+                  className="border rounded-lg px-3 py-2 text-sm"
+                >
+                  <option>Motor</option>
+                  <option>Freios</option>
+                  <option>Filtros</option>
+                  <option>Suspensão/Pneus</option>
+                  <option>Elétrica</option>
+                  <option>Documentação</option>
+                </select>
+                <input
+                  type="number"
+                  placeholder="A cada (km)"
+                  value={itemKm}
+                  onChange={(e) => setItemKm(e.target.value)}
+                  className="border rounded-lg px-3 py-2 text-sm"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    placeholder="Meses"
+                    value={itemMonths}
+                    onChange={(e) => setItemMonths(e.target.value)}
+                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-medium"
+                  >
+                    Salvar
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {currentVehicle.maintenancePlan.map((item) => {
+                const ev = evaluateItem(item, currentVehicle.currentKm);
+                const badgeStyles = {
+                  ok: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+                  warning: 'bg-amber-100 text-amber-800 border-amber-200',
+                  overdue: 'bg-rose-100 text-rose-800 border-rose-200'
+                }[ev.status];
+
+                const badgeLabel = {
+                  ok: 'Em dia',
+                  warning: 'Próximo do prazo',
+                  overdue: 'Vencido / Atrasado'
+                }[ev.status];
+
+                return (
+                  <div
+                    key={item.id}
+                    className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col justify-between gap-4 shadow-sm"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-xs font-medium text-slate-500 uppercase tracking-wider">
+                          {item.category}
+                        </span>
+                        <span
+                          className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${badgeStyles}`}
+                        >
+                          {badgeLabel}
+                        </span>
+                      </div>
+                      <h4 className="font-bold text-slate-900 mt-1">{item.name}</h4>
+
+                      <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-slate-600 bg-slate-50 p-2.5 rounded-lg">
+                        <div>
+                          <span className="block text-slate-400">Vence por KM:</span>
+                          <strong className="text-slate-800">
+                            {item.intervalKm >= 999999
+                              ? 'Apenas por data'
+                              : `${ev.nextKm.toLocaleString('pt-BR')} km (${
+                                  ev.kmRemaining >= 0
+                                    ? `faltam ${ev.kmRemaining.toLocaleString('pt-BR')} km`
+                                    : `passou ${Math.abs(ev.kmRemaining).toLocaleString('pt-BR')} km`
+                                })`}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="block text-slate-400">Vence por Data:</span>
+                          <strong className="text-slate-800">
+                            {ev.nextDateFormatted} ({ev.daysRemaining} dias)
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                      <span className="text-xs text-slate-500">
+                        Estimativa: <strong>R$ {item.estimatedCost}</strong>
+                      </span>
+                      <button
+                        onClick={() => handleMarkDone(item)}
+                        className="text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Marcar como Feito Hoje
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* ABA 2: GASTOS */}
+        {activeTab === 'expenses' && (
+          <section className="space-y-6">
+            <form
+              onSubmit={handleAddExpense}
+              className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-5 gap-3"
+            >
+              <select
+                value={expCategory}
+                onChange={(e) => setExpCategory(e.target.value as any)}
+                className="border rounded-lg px-3 py-2 text-sm"
+              >
+                <option>Revisão/Oficina</option>
+                <option>Combustível</option>
+                <option>IPVA/Licenciamento</option>
+                <option>Estética/Cuidados</option>
+                <option>Seguro/Outros</option>
+              </select>
+              <input
+                required
+                placeholder="Descrição (ex: Abastecimento Etanol)"
+                value={expDesc}
+                onChange={(e) => setExpDesc(e.target.value)}
+                className="sm:col-span-2 border rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                required
+                type="number"
+                step="0.01"
+                placeholder="Valor (R$)"
+                value={expAmount}
+                onChange={(e) => setExpAmount(e.target.value)}
+                className="border rounded-lg px-3 py-2 text-sm"
+              />
+              <button
+                type="submit"
+                className="bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg px-4 py-2 text-sm"
+              >
+                Lançar Gasto
+              </button>
+            </form>
+
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+              <div className="p-4 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
+                <span className="font-semibold text-sm text-slate-700">
+                  Histórico ({vehicleExpenses.length} registros)
+                </span>
+                <span className="text-sm font-bold text-slate-900">
+                  Total: R$ {totalSpent.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+              {vehicleExpenses.length === 0 ? (
+                <p className="p-8 text-center text-sm text-slate-500">
+                  Nenhum gasto lançado para este veículo.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {vehicleExpenses.map((exp) => (
+                    <div key={exp.id} className="p-4 flex items-center justify-between gap-4">
+                      <div>
+                        <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
+                          {exp.category}
+                        </span>
+                        <p className="font-medium text-slate-900 text-sm mt-1">{exp.description}</p>
+                        <span className="text-xs text-slate-400">
+                          {new Date(exp.date + 'T12:00:00').toLocaleDateString('pt-BR')} •{' '}
+                          {exp.kmAtTime.toLocaleString('pt-BR')} km
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-bold text-slate-900 text-sm">
+                          R$ {exp.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                        </span>
+                        <button
+                          onClick={() =>
+                            setExpenses((prev) => prev.filter((item) => item.id !== exp.id))
+                          }
+                          className="text-slate-400 hover:text-rose-600"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* ABA 3: COPILOTO */}
+        {activeTab === 'copilot' && (
+          <section className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div className="space-y-2">
+              <h3 className="text-sm font-bold text-slate-700">Perguntas Rápidas</h3>
+              {[
+                'Luz amarela da injeção acendeu no painel',
+                'Chiado agudo ao pisar no freio',
+                'Qual óleo usar e quando trocar no meu carro?',
+                'Checklist preventivo antes de pegar estrada'
+              ].map((q, idx) => (
+                <button
+                  key={idx}
+                  onClick={() => handleAskCopilot(q)}
+                  className="w-full text-left text-xs bg-white hover:bg-emerald-50 border border-slate-200 p-3 rounded-xl transition text-slate-700 font-medium"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+
+            <div className="md:col-span-2 bg-white rounded-2xl border border-slate-200 flex flex-col h-[420px]">
+              <div className="flex-1 p-4 overflow-y-auto space-y-3">
+                {chatMessages.map((m, i) => (
+                  <div
+                    key={i}
+                    className={`p-3 rounded-xl text-sm whitespace-pre-line max-w-[85%] ${
+                      m.role === 'user'
+                        ? 'bg-slate-900 text-white ml-auto'
+                        : 'bg-slate-100 text-slate-800'
+                    }`}
+                  >
+                    {m.text}
+                  </div>
+                ))}
+                {isThinking && (
+                  <div className="text-xs text-slate-400 italic">Consultando servidor...</div>
+                )}
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleAskCopilot();
+                }}
+                className="p-3 border-t border-slate-200 flex gap-2"
+              >
+                <input
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder="Descreva um sintoma ou dúvida mecânica..."
+                  className="flex-1 border border-slate-300 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+                <button
+                  type="submit"
+                  className="bg-emerald-600 text-white px-4 py-2 rounded-xl hover:bg-emerald-700"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </form>
+            </div>
+          </section>
+        )}
+
+        {/* ABA 4: DOSSIÊ */}
+        {activeTab === 'report' && (
+          <section className="bg-white rounded-2xl border border-slate-200 p-6 space-y-6">
+            <div className="flex justify-between items-start border-b pb-4">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  Dossiê de Manutenção & Saúde Veicular
+                </h3>
+                <p className="text-sm text-slate-500">
+                  {currentVehicle.brandModel} • Placa {currentVehicle.plate} •{' '}
+                  {currentVehicle.currentKm.toLocaleString('pt-BR')} km
+                </p>
+              </div>
+              <div className="text-right">
+                <span className="text-xs text-slate-400 block">Previsão Anual Preventiva</span>
+                <span className="text-lg font-bold text-emerald-700 flex items-center gap-1 justify-end">
+                  <TrendingUp className="w-4 h-4" />
+                  R$ {stats.annualForecast.toLocaleString('pt-BR')}/ano
+                </span>
+              </div>
+            </div>
+
+            <table className="w-full text-left text-sm border-collapse">
+              <thead>
+                <tr className="border-b text-slate-500 text-xs">
+                  <th className="py-2">Data</th>
+                  <th className="py-2">KM</th>
+                  <th className="py-2">Serviço / Despesa</th>
+                  <th className="py-2 text-right">Valor</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {vehicleExpenses.map((e) => (
+                  <tr key={e.id}>
+                    <td className="py-2">
+                      {new Date(e.date + 'T12:00:00').toLocaleDateString('pt-BR')}
+                    </td>
+                    <td className="py-2">{e.kmAtTime.toLocaleString('pt-BR')} km</td>
+                    <td className="py-2">{e.description}</td>
+                    <td className="py-2 text-right font-medium">
+                      R$ {e.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
+      </main>
+
+      {/* Modal Busca por Placa (DETRAN via /api/placa) */}
+      {showNewVehicle && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+          <form
+            onSubmit={handleCreateVehicle}
+            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+          >
+            <h3 className="font-bold text-lg text-slate-900">Cadastrar Veículo pela Placa</h3>
+
+            {/* Passo 1: Consulta DETRAN */}
+            <div>
+              <label className="text-xs font-medium text-slate-600">Placa do Veículo</label>
+              <div className="flex gap-2 mt-1">
+                <input
+                  required
+                  maxLength={8}
+                  placeholder="ABC1D23"
+                  value={plateInput}
+                  onChange={(e) => setPlateInput(e.target.value.toUpperCase())}
+                  className="flex-1 border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono uppercase tracking-wider"
+                />
+                <button
+                  type="button"
+                  onClick={handleSearchPlate}
+                  disabled={isSearchingPlate}
+                  className="bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  {isSearchingPlate ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Search className="w-4 h-4" />
+                  )}
+                  Consultar
+                </button>
+              </div>
+              {plateError && <p className="text-xs text-rose-600 mt-1">{plateError}</p>}
+            </div>
+
+            {/* Passo 2: Dados retornados / confirmação */}
+            {plateLookupDone && (
+              <div className="space-y-3 pt-2 border-t border-slate-100">
+                <div className="flex items-center gap-1.5 text-xs">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <span className="text-slate-600">
+                    {plateSourceBadge === 'detran_api'
+                      ? 'Dados preenchidos via base veicular DETRAN.'
+                      : 'Placa validada. Complete os dados abaixo (ou configure PLACA_API_TOKEN na Vercel).'}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Marca / Modelo</label>
+                  <input
+                    required
+                    placeholder="Ex: Renault Logan Expression 1.6"
+                    value={newModel}
+                    onChange={(e) => setNewModel(e.target.value)}
+                    className="w-full border rounded-lg px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-medium text-slate-600">Ano</label>
+                    <input
+                      value={newYear}
+                      onChange={(e) => setNewYear(e.target.value)}
+                      className="w-full border rounded-lg px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-slate-600">Perfil do Motor</label>
+                    <select
+                      value={newEngineType}
+                      onChange={(e) => setNewEngineType(e.target.value as EngineProfile)}
+                      className="w-full border rounded-lg px-3 py-2 text-sm"
+                    >
+                      <option value="aspirado">Aspirado (1.0 / 1.6)</option>
+                      <option value="turbo">Turbo (TSI / T200 / TGDI)</option>
+                      <option value="flex_antigo">Correia Dentada / Pré-2016</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Quilometragem Atual (km)</label>
+                  <input
+                    required
+                    type="number"
+                    placeholder="Ex: 58000"
+                    value={newKm}
+                    onChange={(e) => setNewKm(e.target.value)}
+                    className="w-full border rounded-lg px-3 py-2 text-sm font-semibold"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={resetVehicleModal}
+                className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={!plateLookupDone}
+                className="px-4 py-2 text-sm bg-emerald-600 text-white font-medium rounded-lg hover:bg-emerald-700 disabled:opacity-40"
+              >
+                Gerar Plano do Manual
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
