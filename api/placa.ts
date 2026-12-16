@@ -1,3 +1,4 @@
+import { isAuthenticated } from './_auth';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 
 interface PlateLookupResponse {
