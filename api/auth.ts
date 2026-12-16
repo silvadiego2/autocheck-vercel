@@ -3,31 +3,36 @@ import { COOKIE_NAME, createSessionToken, isAuthenticated } from './_auth';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const configuredPassword = process.env.APP_PASSWORD;
+  const configuredUser = (process.env.APP_USER || 'admin').toLowerCase().trim();
 
-  // GET: Verifica se já existe sessão válida ou se senha está desativada
   if (req.method === 'GET') {
     if (!configuredPassword) {
-      return res.status(200).json({ authenticated: true, passwordRequired: false });
+      return res.status(200).json({ authenticated: true, authRequired: false });
     }
     return res.status(200).json({
       authenticated: isAuthenticated(req),
-      passwordRequired: true
+      authRequired: true
     });
   }
 
-  // POST: Valida a senha enviada e grava cookie HttpOnly
   if (req.method === 'POST') {
-    const { password } = req.body || {};
+    const { username, password } = req.body || {};
 
     if (!configuredPassword) {
       return res.status(200).json({ authenticated: true });
     }
 
-    if (typeof password !== 'string' || password !== configuredPassword) {
-      return res.status(401).json({ error: 'Senha incorreta.' });
+    const inputUser = typeof username === 'string' ? username.toLowerCase().trim() : '';
+
+    if (
+      inputUser !== configuredUser ||
+      typeof password !== 'string' ||
+      password !== configuredPassword
+    ) {
+      return res.status(401).json({ error: 'Usuário ou senha incorretos.' });
     }
 
-    const token = createSessionToken();
+    const token = createSessionToken(configuredUser);
     const isProd = process.env.NODE_ENV === 'production';
 
     res.setHeader(
@@ -40,7 +45,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json({ authenticated: true });
   }
 
-  // DELETE: Logout (limpa o cookie)
   if (req.method === 'DELETE') {
     res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
     return res.status(200).json({ authenticated: false });
